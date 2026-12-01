@@ -740,10 +740,17 @@ def detect_and_save_peaks(
                 rows = ms1_df[ms1_df["mz_rt_uid"].isin(uids)]
                 values = [float(np.max(v)) for v in rows["spec_ints"] if v is not None and len(v)]
                 raw_max[filename] = max(values, default=float("-inf"))
-            if all(value == float("-inf") for value in raw_max.values()):
-                raise ValueError(f"No MS1 intensity data available for {group}: {filenames}")
             winner = min(filenames, key=lambda f: (-raw_max[f], f))
-            logger.warning("No peaks detected for %s; choosing MS1 file %s by raw intensity", group, winner)
+            if all(value == float("-inf") for value in raw_max.values()):
+                # No MS1 points at all: keep a deterministic source so downstream
+                # lookups work; it has no MS1 rows or peaks, so the GUI shows blank plots.
+                logger.warning(
+                    "No MS1 data detected for %s; using %s as an empty MS1 source", group, winner
+                )
+            else:
+                logger.warning(
+                    "No peaks detected for %s; choosing MS1 file %s by raw intensity", group, winner
+                )
         sources.append((*group, winner))
     source_by_group = {tuple(row[:3]): row[3] for row in sources}
     all_peaks = [
