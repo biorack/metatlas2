@@ -1616,6 +1616,24 @@ def load_no_good_peaks(
         ).fetchall()
 
 
+def load_annotated_compound_names(db_path: str, annotation_run_id: int | None = None) -> set[str]:
+    """Return names of compounds with at least one selected peak or an explicit
+    "no good peaks" choice in the annotation run (empty set if there is no run)."""
+    with duckdb.connect(str(db_path), read_only=True) as conn:
+        run_id = _resolve_run(conn, annotation_run_id)
+        if run_id is None:
+            return set()
+        rows = conn.execute(
+            """SELECT p.compound_name FROM sa_run_selections s
+               JOIN sa_peaks p ON s.peak_uid = p.peak_uid
+               WHERE s.annotation_run_id = ?
+               UNION
+               SELECT compound_name FROM sa_run_no_good_peaks WHERE annotation_run_id = ?""",
+            [run_id, run_id],
+        ).fetchall()
+    return {str(row[0]) for row in rows}
+
+
 def validate_annotation_choices(db_path: str, annotation_run_id: int | None = None) -> None:
     """Require a peak or an explicit no-good choice for every target group."""
     with duckdb.connect(str(db_path), read_only=True) as conn:

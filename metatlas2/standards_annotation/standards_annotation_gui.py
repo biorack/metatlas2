@@ -13,10 +13,11 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import dash
-from dash import dcc, html, Input, Output, State
+from dash import ctx, dcc, html, Input, Output, State
 import dash_bootstrap_components as dbc
 
 import metatlas2.shared_tools.file_and_project_format as fpf
+import metatlas2.shared_tools.gui_style as gui_style
 import metatlas2.shared_tools.logging_config as lcf
 import metatlas2.standards_annotation.standards_annotation_db as sadb
 import metatlas2.standards_annotation.standards_annotation_tools as sat
@@ -96,6 +97,11 @@ def _run_number_from_filename(filename: str) -> str:
         return m.group(1) if m else ""
     except Exception:
         return ""
+
+
+def _starting_compound_index(compound_names: list[str], annotated: set[str]) -> int:
+    """Index of the first compound not in *annotated*, or 0 if all are annotated."""
+    return next((i for i, name in enumerate(compound_names) if name not in annotated), 0)
 
 
 # Main GUI factory
@@ -285,20 +291,20 @@ def build_standards_annotation_gui(
             peak_ms2_by_uid.setdefault(str(row["peak_uid"]), []).append(row.to_dict())
 
     # ── Workflow state ────────────────────────────────────────────────────────
-    uid_to_compound_name: dict[str, str] = {}
-    for _, row in expanded_table.iterrows():
-        uid_to_compound_name[str(row["compound_uid"])] = str(row["compound_name"])
-
-    checkpoint = sadb.load_gui_checkpoint(db_path, annotation_run_id=run_id)
-    if checkpoint and checkpoint in compound_names:
-        starting_idx = compound_names.index(checkpoint)
-    else:
-        first_incomplete_uid, _ = sadb.get_first_incomplete_compound(db_path, annotation_run_id=run_id)
-        first_incomplete_name = uid_to_compound_name.get(first_incomplete_uid)
-        starting_idx = (
-            compound_names.index(first_incomplete_name)
-            if first_incomplete_name in compound_names else 0
-        )
+    # Start at the first compound (in GUI order) that has neither a selected
+    # peak nor a "no good peaks" choice in this run; if every compound has one,
+    # start at compound 1.  This covers:
+    #   - a fresh run (nothing annotated)                 -> compound 1
+    #   - a paused draft                                  -> first unannotated compound
+    #   - a draft cloned from / viewing a frozen run      -> compound 1
+    # The saved GUI checkpoint is still written on navigation but not used here.
+    starting_idx = _starting_compound_index(
+        compound_names, sadb.load_annotated_compound_names(db_path, annotation_run_id=run_id),
+    )
+    logger.info(
+        f"Opening at compound {starting_idx + 1}/{len(compound_names)}: "
+        f"{compound_names[starting_idx] if compound_names else '—'}"
+    )
 
     # ── Helper functions ──────────────────────────────────────────────────────
 
@@ -550,7 +556,9 @@ def build_standards_annotation_gui(
                     hovertemplate=(
                         f"{adduct} {pol}<br>"
                         f"{ce_display}<br>"
-                        f"{_short_filename(fn)}"
+                        f"{_short_filename(fn)}<br>"
+                        f"RT=%{{x:.4f}}<br>"
+                        f"Int=%{{y:.2e}}"
                         f"<extra></extra>"
                     ),
                 ))
@@ -680,19 +688,37 @@ def build_standards_annotation_gui(
         pol_display = "Positive" if pol == "POS" else "Negative"
         y_range = [-y_upper * 0.05, y_upper] if y_scale == "linear" else None
         fig.update_layout(
-            title=dict(text=f"<b>{pol_display}</b>", x=0.5, font=dict(size=12, color="#333")),
+            template="metatlas",
+            title=dict(text=f"<b>{pol_display}</b>", x=0.5, font=dict(size=17)),
             xaxis_title="RT (min)", yaxis_title="Intensity",
             hovermode="closest",
+            # Legend pinned to the bottom edge of the figure (not a fraction of
+            # the plot height) so it can never collide with the x-axis title;
+            # the bottom margin leaves room for ticks + title + 2 legend rows.
             legend=dict(
-                orientation="h", yanchor="top", y=-0.18,
-                xanchor="center", x=0.5, font=dict(size=9), tracegroupgap=0,
+                orientation="h", yref="container", yanchor="bottom", y=0,
+                xanchor="center", x=0.5, font=dict(size=14), tracegroupgap=0,
             ),
-            margin=dict(l=50, r=10, t=35, b=80),
+            margin=dict(l=50, r=10, t=38, b=110),
             plot_bgcolor="white",
-            xaxis=dict(showgrid=False, zeroline=False, range=[rt_lo, rt_hi]),
-            yaxis=dict(showgrid=False, zeroline=False, type=y_scale, range=y_range),
+            xaxis=dict(showgrid=False, zeroline=False, range=[rt_lo, rt_hi],
+                       title=dict(font=dict(size=16), standoff=10), tickfont=dict(size=14)),
+            yaxis=dict(showgrid=False, zeroline=False, type=y_scale, range=y_range,
+                       title=dict(font=dict(size=16), standoff=10), tickfont=dict(size=14)),
         )
         return fig
+
+    def _small_axes(rt_lo: float, rt_hi: float, y_scale: str | None = None) -> dict:
+        """Axis styling for the compact TIC / InjBl strips."""
+        axis_font = dict(title=dict(font=dict(size=13), standoff=6), tickfont=dict(size=12))
+        yaxis = dict(showgrid=False, zeroline=False, **axis_font)
+        if y_scale is not None:
+            yaxis["type"] = y_scale
+        return dict(
+            template="metatlas",
+            xaxis=dict(showgrid=False, zeroline=False, range=[rt_lo, rt_hi], **axis_font),
+            yaxis=yaxis,
+        )
 
     def _make_tic_figure_for_chrom(
         compound_name: str, chrom: str, y_scale: str = "linear"
@@ -721,13 +747,12 @@ def build_standards_annotation_gui(
                 ))
         rt_lo, rt_hi = _get_rt_bounds_for_chrom(compound_name, chrom)
         fig.update_layout(
-            title=dict(text="<b>TIC</b>", x=0.5, font=dict(size=11)),
+            title=dict(text="<b>TIC</b>", x=0.5, font=dict(size=15)),
             xaxis_title="RT (min)", yaxis_title="TIC",
             margin=dict(l=50, r=10, t=35, b=30),
             plot_bgcolor="white",
-            xaxis=dict(showgrid=False, zeroline=False, range=[rt_lo, rt_hi]),
-            yaxis=dict(showgrid=False, zeroline=False, type=y_scale),
             height=140,
+            **_small_axes(rt_lo, rt_hi, y_scale),
         )
         return fig
 
@@ -762,13 +787,12 @@ def build_standards_annotation_gui(
                     hovertemplate=f"TIC: {_short_filename(fn)}<extra></extra>",
                 ))
         fig.update_layout(
-            title=dict(text="<b>TIC</b>", x=0.5, font=dict(size=11)),
+            title=dict(text="<b>TIC</b>", x=0.5, font=dict(size=15)),
             xaxis_title="RT (min)", yaxis_title="TIC",
             margin=dict(l=50, r=10, t=35, b=30),
             plot_bgcolor="white",
-            xaxis=dict(showgrid=False, zeroline=False, range=[rt_lo, rt_hi]),
-            yaxis=dict(showgrid=False, zeroline=False, type=y_scale),
             height=140,
+            **_small_axes(rt_lo, rt_hi, y_scale),
         )
         return fig
 
@@ -791,12 +815,11 @@ def build_standards_annotation_gui(
 
         if injbl_ms1_df.empty:
             fig.update_layout(
-                title=dict(text="<b>InjBl (no data)</b>", x=0.5, font=dict(size=11)),
+                title=dict(text="<b>InjBl (no data)</b>", x=0.5, font=dict(size=15)),
                 margin=dict(l=50, r=10, t=35, b=30),
                 plot_bgcolor="white",
-                xaxis=dict(showgrid=False, zeroline=False, range=[rt_lo, rt_hi]),
-                yaxis=dict(showgrid=False, zeroline=False),
                 height=140,
+                **_small_axes(rt_lo, rt_hi),
             )
             return fig
 
@@ -809,12 +832,11 @@ def build_standards_annotation_gui(
         sub = injbl_ms1_df[injbl_ms1_df["mz_rt_uid"].isin(all_uids)]
         if sub.empty:
             fig.update_layout(
-                title=dict(text="<b>InjBl (no match)</b>", x=0.5, font=dict(size=11)),
+                title=dict(text="<b>InjBl (no match)</b>", x=0.5, font=dict(size=15)),
                 margin=dict(l=50, r=10, t=35, b=30),
                 plot_bgcolor="white",
-                xaxis=dict(showgrid=False, zeroline=False, range=[rt_lo, rt_hi]),
-                yaxis=dict(showgrid=False, zeroline=False),
                 height=140,
+                **_small_axes(rt_lo, rt_hi),
             )
             return fig
 
@@ -904,14 +926,13 @@ def build_standards_annotation_gui(
 
         title_text = "<b>InjBl</b>" if has_data else "<b>InjBl (no match)</b>"
         fig.update_layout(
-            title=dict(text=title_text, x=0.5, font=dict(size=11)),
+            title=dict(text=title_text, x=0.5, font=dict(size=15)),
             xaxis_title="RT (min)",
             yaxis_title="Intensity",
             margin=dict(l=50, r=10, t=35, b=30),
             plot_bgcolor="white",
-            xaxis=dict(showgrid=False, zeroline=False, range=[rt_lo, rt_hi]),
-            yaxis=dict(showgrid=False, zeroline=False),
             height=140,
+            **_small_axes(rt_lo, rt_hi),
         )
         return fig
 
@@ -927,13 +948,15 @@ def build_standards_annotation_gui(
                 marker_color=color, showlegend=False,
             ))
         fig.update_layout(
-            title=dict(text=title_text, x=0.5, font=dict(size=9)),
-            margin=dict(l=30, r=10, t=55, b=30),
+            template="metatlas",
+            title=dict(text=title_text, x=0.5, font=dict(size=14)),
+            margin=dict(l=30, r=10, t=62, b=30),
             plot_bgcolor="white", bargap=0,
-            xaxis=dict(showgrid=False, zeroline=False, title="m/z",
-                       title_font=dict(size=8), range=mz_range, fixedrange=True),
-            yaxis=dict(showgrid=False, zeroline=False, title="Int", title_font=dict(size=8)),
-            height=190,
+            xaxis=dict(showgrid=False, zeroline=False, title=dict(text="m/z", font=dict(size=13), standoff=6),
+                       tickfont=dict(size=12), range=mz_range, fixedrange=True),
+            yaxis=dict(showgrid=False, zeroline=False, title=dict(text="Int", font=dict(size=13), standoff=6),
+                       tickfont=dict(size=12)),
+            height=200,
         )
         return fig
 
@@ -960,7 +983,7 @@ def build_standards_annotation_gui(
 
         ce_labels = sat.STANDARD_CE_LABELS
         rows = [dbc.Row([
-            dbc.Col(html.Div(ce, className="text-center fw-bold"), width=6)
+            dbc.Col(html.Div(ce, className="sa-ce-header"), width=6)
             for ce in ce_labels
         ], className="mb-1")]
         adducts = compound_chrom_adducts.get((compound_name, chrom), [])
@@ -981,7 +1004,7 @@ def build_standards_annotation_gui(
                 if ms2 is None:
                     columns.append(dbc.Col(html.Div(
                         f"{adduct} peak{peak_num}: no {ce} scan",
-                        className="text-center text-muted",
+                        className="sa-no-scan",
                     ), width=6))
                     continue
                 frag_mzs = [float(v) for v in (ms2.get("frag_mzs") or [])]
@@ -1094,6 +1117,8 @@ def build_standards_annotation_gui(
             external_stylesheets=[dbc.themes.BOOTSTRAP],
             requests_pathname_prefix=requests_prefix,
             suppress_callback_exceptions=True,
+            update_title=None,
+            **gui_style.dash_assets_kwargs("standards_annotation_gui.css"),
         )
         run_name = cfg["project"]["standards_run_name"]
         app.title = f"Standards Annotation | {run_name} | run {run_id}{' (read-only)' if read_only else ''}"
@@ -1121,7 +1146,8 @@ def build_standards_annotation_gui(
                 dbc.Col(
                     dcc.Graph(
                         id=f"sa-eic-graph-{slot}-{ce_idx}",
-                        config={"displayModeBar": True},
+                        config={"displayModeBar": True, "displaylogo": False,
+                                "modeBarButtonsToRemove": ["lasso2d", "select2d"]},
                         style={"height": "360px"},
                     ),
                     id=f"sa-eic-col-{slot}-{ce_idx}",
@@ -1130,52 +1156,36 @@ def build_standards_annotation_gui(
                 )
             )
 
+        def _peak_checklist(component_id: str) -> dcc.Checklist:
+            return dcc.Checklist(
+                id=component_id,
+                options=[], value=[],
+                className="sa-peak-options",
+                labelClassName="sa-peak-option",
+                inputClassName="sa-peak-input",
+            )
+
         return html.Div(
             id=f"sa-chrom-panel-{slot}",
-            style={
-                "display": "none",
-                "borderLeft": "1px solid #ccc" if slot > 0 else "none",
-                "paddingLeft": "8px" if slot > 0 else "0",
-            },
+            className="sa-chrom-panel",
+            style={"display": "none"},
             children=[
-                html.H4(id=f"sa-chrom-title-{slot}", className="text-center fw-bold mb-1"),
-                html.Div(
-                    id=f"sa-chrom-notes-{slot}",
-                    className="text-muted fst-italic text-center mb-1",
-                    style={"fontSize": "0.75rem", "whiteSpace": "pre-wrap"},
-                ),
+                html.Div(id=f"sa-chrom-title-{slot}", className="sa-chrom-title"),
+                html.Div(id=f"sa-chrom-notes-{slot}", className="sa-chrom-notes"),
                 html.Div(
                     id=f"sa-checklist-container-{slot}",
                     style={"minHeight": "60px"},
                     children=[
                         dbc.Row([
                             dbc.Col([
-                                html.Div(
-                                    "Positive",
-                                    className="fw-bold text-center",
-                                    style={"fontSize": "0.75rem", "borderBottom": "1px solid #ddd", "marginBottom": "3px"},
-                                ),
-                                dcc.Checklist(
-                                    id=f"sa-peak-checklist-pos-{slot}",
-                                    options=[], value=[],
-                                    labelStyle={"display": "block", "marginBottom": "2px", "fontSize": "0.8rem"},
-                                    inputStyle={"marginRight": "4px"},
-                                ),
+                                html.Div("Positive", className="sa-pol-label"),
+                                _peak_checklist(f"sa-peak-checklist-pos-{slot}"),
                             ], width=6),
                             dbc.Col([
-                                html.Div(
-                                    "Negative",
-                                    className="fw-bold text-center",
-                                    style={"fontSize": "0.75rem", "borderBottom": "1px solid #ddd", "marginBottom": "3px"},
-                                ),
-                                dcc.Checklist(
-                                    id=f"sa-peak-checklist-neg-{slot}",
-                                    options=[], value=[],
-                                    labelStyle={"display": "block", "marginBottom": "2px", "fontSize": "0.8rem"},
-                                    inputStyle={"marginRight": "4px"},
-                                ),
+                                html.Div("Negative", className="sa-pol-label"),
+                                _peak_checklist(f"sa-peak-checklist-neg-{slot}"),
                             ], width=6),
-                        ], className="g-0"),
+                        ], className="g-2"),
                         dcc.Checklist(
                             id=f"sa-peak-checklist-{slot}",
                             options=[], value=[],
@@ -1188,32 +1198,30 @@ def build_standards_annotation_gui(
                         dcc.Dropdown(
                             id=f"sa-manual-adduct-{slot}", options=[],
                             placeholder="Adduct", clearable=False,
-                            style={"fontSize": "0.8rem"},
                         ),
-                        width=2,
+                        width=3,
                     ),
                     dbc.Col(
                         dcc.Dropdown(
                             id=f"sa-manual-rt-{slot}", options=[],
                             placeholder="RT peak", searchable=True, clearable=True,
-                            style={"fontSize": "0.8rem"},
                         ),
                         width=3,
                     ),
                     dbc.Col(
-                        dbc.Button("Add", id=f"sa-add-peak-btn-{slot}", color="secondary", size="sm",
-                                   disabled=read_only),
-                        width=1,
+                        dbc.Button("Add peak", id=f"sa-add-peak-btn-{slot}", color="primary", outline=True,
+                                   size="sm", className="sa-add-btn", disabled=read_only),
+                        width=2,
                     ),
                     dbc.Col(
                         dbc.Input(
-                            id=f"sa-analyst-notes-{slot}", placeholder="Notes...",
-                            debounce=True, size="sm", style={"fontSize": "0.8rem"},
+                            id=f"sa-analyst-notes-{slot}", placeholder="Analyst notes…",
+                            debounce=True, size="sm",
                             disabled=read_only,
                         ),
-                        width=3,
+                        width=4,
                     ),
-                ], className="mb-1 g-1"),
+                ], className="sa-manual-row g-2 align-items-center"),
                 # EIC row: up to MAX_CE side-by-side graphs
                 dbc.Row(eic_cols, className="g-0 mb-0"),
                 # TIC (full width)
@@ -1228,33 +1236,30 @@ def build_standards_annotation_gui(
                     config={"displayModeBar": False},
                     style={"height": "120px"},
                 ),
-                # Controls row: Lin/Log scale + MS2 toggle — at the very bottom
-                dbc.Row([
-                    dbc.Col(
-                        dcc.RadioItems(
-                            id=f"sa-scale-{slot}",
-                            options=[
-                                {"label": "Lin", "value": "linear"},
-                                {"label": "Log", "value": "log"},
-                            ],
-                            value="linear", inline=True,
-                            labelStyle={"fontSize": "0.75rem", "marginRight": "6px"},
-                            inputStyle={"marginRight": "2px"},
-                        ),
-                        width="auto", className="d-flex align-items-center",
+                # Controls row: Linear/Log scale + MS2 toggle — at the very bottom
+                html.Div([
+                    dbc.RadioItems(
+                        id=f"sa-scale-{slot}",
+                        options=[
+                            {"label": "Linear", "value": "linear"},
+                            {"label": "Log", "value": "log"},
+                        ],
+                        value="linear",
+                        className="btn-group scale-toggle",
+                        inputClassName="btn-check",
+                        labelClassName="btn btn-outline-secondary btn-sm",
+                        labelCheckedClassName="active",
                     ),
-                    dbc.Col(
-                        dbc.Button(
-                            "Show MS2 Scans (0)", id=f"sa-ms2-toggle-{slot}",
-                            color="light", size="sm", n_clicks=0, disabled=True,
-                        ),
-                        width="auto", className="d-flex align-items-center ms-auto",
+                    dbc.Button(
+                        "Show MS2 Scans (0)", id=f"sa-ms2-toggle-{slot}",
+                        color="primary", outline=True, size="sm", n_clicks=0, disabled=True,
+                        className="sa-ms2-toggle",
                     ),
-                ], className="mt-1 mb-1 align-items-center"),
+                ], className="sa-controls"),
                 html.Div(
                     id=f"sa-ms2-plots-{slot}",
                     style={"display": "none"},
-                    className="mt-1",
+                    className="sa-ms2-plots",
                 ),
             ],
         )
@@ -1263,8 +1268,76 @@ def build_standards_annotation_gui(
     _starting_name = _get_compound_name(starting_idx)
     _starting_restored = _load_session_for_compound(_starting_name)
 
+    header = html.Header(
+        [
+            html.Div(
+                [html.Span("Metatlas", className="brand-strong"),
+                 html.Span("Standards Annotation", className="brand-light")],
+                className="brand",
+            ),
+            html.Div(f"{run_name} | run {run_id}", className="meta-text"),
+            *([html.Span(
+                "Read-only (frozen) — nothing is saved",
+                id="sa-run-banner",
+                className="run-status run-status-readonly",
+            )] if read_only else []),
+            html.Div(id="sa-save-indicator", className="save-indicator"),
+            html.Div(
+                dbc.Button("Close" if read_only else "Save & exit", id="sa-exit-open-btn",
+                           color="danger", size="sm", className="header-btn"),
+                className="header-actions",
+            ),
+        ],
+        className="app-header",
+    )
+
+    compound_toolbar = html.Div(
+        [
+            html.Div(id="sa-compound-header", className="sa-compound-name"),
+            html.Div(
+                dcc.Dropdown(
+                    id="sa-compound-dd", options=compound_options,
+                    value=starting_idx, clearable=False,
+                ),
+                className="sa-dd-wrap",
+            ),
+            html.Div(className="toolbar-spacer"),
+            html.Div(
+                [
+                    dbc.Button("◀ Prev", id="sa-prev-btn", color="primary", size="sm"),
+                    html.Span(id="sa-progress-div", className="sa-progress"),
+                    dbc.Button("Next ▶", id="sa-next-btn", color="primary", size="sm"),
+                ],
+                className="sa-nav",
+            ),
+        ],
+        className="sa-toolbar panel-card",
+    )
+
+    exit_modal = dbc.Modal(
+        [
+            dbc.ModalHeader(dbc.ModalTitle("Close the viewer?" if read_only else "Save and exit?")),
+            dbc.ModalBody([
+                html.P(
+                    "This run is read-only; nothing will be saved. The app will shut down."
+                    if read_only else
+                    "The current compound will be saved to the project database and the app will shut down."
+                ),
+                html.Div(id="sa-status-div", className="save-exit-status"),
+            ]),
+            dbc.ModalFooter([
+                dbc.Button("Cancel", id="sa-exit-cancel-btn", color="secondary", outline=True),
+                dbc.Button("Close" if read_only else "Save & exit", id="sa-exit-btn", color="danger"),
+            ]),
+        ],
+        id="sa-exit-modal",
+        is_open=False,
+        centered=True,
+    )
+
     app.layout = dbc.Container(
         [
+            # NOTE: the session store must stay the first child (tests read it).
             dcc.Store(id="sa-session-store", storage_type="memory", data={
                 "compound_idx": starting_idx,
                 "checked_peaks": _starting_restored["checked_peaks"],
@@ -1275,47 +1348,46 @@ def build_standards_annotation_gui(
                 "analyst_notes_by_chrom": _starting_restored["analyst_notes_by_chrom"],
             }),
             dcc.Store(id="sa-exit-flag", storage_type="memory", data=False),
+            # Bumped when update_plots finishes / when a navigation save fails;
+            # both hide the loading overlay.
+            dcc.Store(id="sa-render-done", storage_type="memory", data=None),
+            dcc.Store(id="sa-nav-error", storage_type="memory", data=None),
             html.Div(
                 id="sa-keyboard-listener", tabIndex=0,
                 style={"outline": "none", "position": "fixed", "top": 0, "left": 0,
                        "width": "100%", "height": "100%", "zIndex": -1},
             ),
-
-            dbc.Row([
-                dbc.Col([
-                    html.Div(id="sa-compound-header", className="fw-bold d-inline me-2",
-                             style={"fontSize": "1.25rem"}),
-                ], width="auto", className="d-flex align-items-center"),
-                dbc.Col([
-                    dcc.Dropdown(
-                        id="sa-compound-dd", options=compound_options,
-                        value=starting_idx, clearable=False,
-                        style={"fontSize": "0.95rem", "minWidth": "260px"},
-                    ),
-                ], width=3),
-                dbc.Col([
-                    dbc.Button("< Previous", id="sa-prev-btn", color="primary", size="md", className="me-1"),
-                    html.Span(id="sa-progress-div", className="small me-1 ms-1"),
-                    dbc.Button("Next >", id="sa-next-btn", color="primary", size="md"),
-                ], width="auto", className="d-flex align-items-center"),
-                dbc.Col([
-                    html.Div(
-                        f"Annotation run {run_id} — read-only (frozen)" if read_only
-                        else f"Annotation run {run_id} — draft (changes are saved)",
-                        id="sa-run-banner",
-                        className="fw-bold small " + ("text-danger" if read_only else "text-success"),
-                    ),
-                ], width="auto", className="d-flex align-items-center"),
-                dbc.Col([
-                    html.Div(id="sa-status-div", className="text-muted small"),
-                ], width="auto", className="d-flex align-items-center"),
-                dbc.Col([
-                    dbc.Button("Save & Exit", id="sa-exit-btn", color="danger", size="sm"),
-                ], width="auto", className="d-flex align-items-center ms-auto"),
-            ], className="mt-1 mb-2 g-2 align-items-center border-bottom pb-2"),
-
+            html.Div(
+                id="sa-loading-overlay",
+                className="loading-overlay",
+                children=html.Div(
+                    [
+                        dbc.Spinner(color="light", size="md"),
+                        html.Div("Saving and loading compound…", id="sa-loading-text", className="loading-text"),
+                    ],
+                    className="loading-box",
+                ),
+                style={"display": "none"},
+            ),
+            dbc.Toast(
+                id="sa-save-toast",
+                header="Saved to database",
+                is_open=False,
+                dismissable=True,
+                duration=6000,
+                icon="success",
+                className="save-toast",
+            ),
+            exit_modal,
+            dbc.Tooltip("Previous compound (←) — saves the current compound", target="sa-prev-btn",
+                        placement="bottom", delay={"show": 400, "hide": 0}),
+            dbc.Tooltip("Next compound (→) — saves the current compound", target="sa-next-btn",
+                        placement="bottom", delay={"show": 400, "hide": 0}),
+            header,
+            compound_toolbar,
             dbc.Row(
                 id="sa-chrom-row",
+                className="g-3",
                 children=[
                     dbc.Col(_chrom_panel(slot), id=f"sa-chrom-col-{slot}", width=12)
                     for slot in range(MAX_CHROMS)
@@ -1323,7 +1395,7 @@ def build_standards_annotation_gui(
             ),
         ],
         fluid=True,
-        style={"paddingTop": "0.5rem"},
+        className="app-root sa-root",
     )
 
     # ── Callbacks ─────────────────────────────────────────────────────────────
@@ -1359,6 +1431,8 @@ def build_standards_annotation_gui(
             Output(f"sa-ms2-toggle-{slot}", "children"),
             Output(f"sa-ms2-toggle-{slot}", "disabled"),
         ]
+    # Appended last so the positions of the outputs above are unchanged.
+    _plot_outputs.append(Output("sa-render-done", "data"))
 
     @app.callback(_plot_outputs, Input("sa-render-store", "data"))
     def update_plots(render_data):
@@ -1381,18 +1455,15 @@ def build_standards_annotation_gui(
             if slot < len(chroms):
                 _, _, n_items = _build_checklist_options_for_chrom(name, chroms[slot])
                 max_items = max(max_items, n_items)
-        checklist_height_px = max(60, max_items * 18 + 40)
+        # Keeps the checklists the same height across chromatography panels.
+        checklist_height_px = max(60, max_items * 27 + 64)
 
         result = [header, progress, idx]
 
         for slot in range(MAX_CHROMS):
             if slot < len(chroms):
                 chrom = chroms[slot]
-                panel_style = {
-                    "display": "block",
-                    "borderLeft": "1px solid #ccc" if slot > 0 else "none",
-                    "paddingLeft": "8px" if slot > 0 else "0",
-                }
+                panel_style = {"display": "block"}
                 title = chrom
                 csv_chrom_note = compound_chrom_notes.get((name, chrom), "")
                 adduct_options = [
@@ -1463,6 +1534,7 @@ def build_standards_annotation_gui(
 
             result += [tic_fig, injbl_fig, ms2_plots, ms2_btn_text, ms2_btn_disabled]
 
+        result.append(time.time())  # sa-render-done: hides the loading overlay
         return result
 
     # Callback 2: update_checklists — triggered by sa-session-store
@@ -1874,12 +1946,8 @@ def build_standards_annotation_gui(
         notes_by_chrom = session.get("analyst_notes_by_chrom", {})
         return name, checked_list, notes_by_chrom
 
-    def _navigate(session: dict, delta: int) -> tuple[dict, dict]:
-        name, checked_list, notes_by_chrom = _extract_session_for_save(session)
-        idx = int(session.get("compound_idx", 0))
-        new_idx = max(0, min(idx + delta, len(compound_names) - 1))
+    def _load_new_compound(new_idx: int) -> tuple[dict, dict]:
         new_name = _get_compound_name(new_idx)
-        _save_compound_selections(name, checked_list, notes_by_chrom, new_name)
         restored = _load_session_for_compound(new_name)
         new_session = {
             "compound_idx": new_idx,
@@ -1889,12 +1957,98 @@ def build_standards_annotation_gui(
         new_render = {
             "compound_idx": new_idx,
             "analyst_notes_by_chrom": restored["analyst_notes_by_chrom"],
+            # Always a new value, so the plots re-render (and the loading
+            # overlay is hidden) even when Prev/Next stays on the same compound.
+            "nav_ts": time.time(),
         }
         return new_session, new_render
 
-    @app.callback(
+    def _selection_summary(name: str, checked_list: list[str], notes_by_chrom: dict) -> html.Div:
+        """Toast body describing what was just written for ``name``."""
+        peaks_df = peaks_holder[0]
+        no_good_keys = {
+            _no_good_key(chrom, pol): (chrom, pol)
+            for chrom in compound_chroms.get(name, [])
+            for pol in compound_chrom_polarities.get((name, chrom), set())
+        }
+        picked: dict[tuple[str, str], list[str]] = {}
+        for key in checked_list:
+            if key in no_good_keys:
+                picked.setdefault(no_good_keys[key], []).append("No good peaks")
+                continue
+            match = peaks_df[peaks_df["peak_uid"] == key] if not peaks_df.empty else peaks_df
+            if match.empty:
+                continue
+            row = match.iloc[0]
+            pol = "NEG" if str(row["polarity"]).upper().startswith("NEG") else "POS"
+            picked.setdefault((str(row["chromatography"]), pol), []).append(
+                f"{row['adduct']} peak{int(row.get('peak_num', 1))}"
+            )
+        rows = []
+        for chrom in compound_chroms.get(name, []):
+            for pol in ("POS", "NEG"):
+                if pol not in compound_chrom_polarities.get((name, chrom), set()):
+                    continue
+                rows += [html.Dt(f"{chrom} {pol}"), html.Dd(", ".join(picked.get((chrom, pol), [])) or "—")]
+            note = str(notes_by_chrom.get(chrom) or "")
+            if note:
+                rows += [html.Dt(f"{chrom} notes"), html.Dd(note[:60] + ("…" if len(note) > 60 else ""))]
+        return html.Div([
+            html.Div(name, className="toast-title"),
+            html.Dl(rows, className="selection-list compact"),
+            html.Div(f"Saved at {time.strftime('%H:%M:%S')}", className="toast-time"),
+        ])
+
+    def _navigate_to(session: dict, new_idx: int, dropdown_rollback: bool = False) -> tuple:
+        """Save the current compound, then load ``new_idx``.
+
+        Returns (session, render, toast_open, toast_children, toast_header,
+        toast_icon, toast_duration, nav_error, save_indicator[, dropdown]).
+        On a failed save the current compound stays loaded (stores untouched)
+        and a red toast explains why.
+        """
+        name, checked_list, notes_by_chrom = _extract_session_for_save(session)
+        new_name = _get_compound_name(new_idx)
+        no = dash.no_update
+        try:
+            _save_compound_selections(name, checked_list, notes_by_chrom, new_name)
+        except Exception as exc:  # already logged with traceback in _save_compound_selections
+            body = html.Div([
+                html.Div(f"{name} was NOT saved", className="toast-title"),
+                html.Div(f"{type(exc).__name__}: {exc}"),
+                html.Div("You are still on this compound. Fix the problem and try again.",
+                         className="toast-time"),
+            ])
+            indicator = html.Span([html.Span(className="dot dot-error"), f"Save failed: {name}"],
+                                  className="indicator indicator-error")
+            out = (no, no, True, body, "Save failed", "danger", None, time.time(), indicator)
+            return out + ((int(session.get("compound_idx", 0)),) if dropdown_rollback else ())
+        new_session, new_render = _load_new_compound(new_idx)
+        if read_only:
+            out = (new_session, new_render, no, no, no, no, no, no, no)
+        else:
+            indicator = html.Span(
+                [html.Span(className="dot dot-ok"), f"Saved {name} at {time.strftime('%H:%M:%S')}"],
+                className="indicator indicator-ok",
+            )
+            out = (new_session, new_render, True, _selection_summary(name, checked_list, notes_by_chrom),
+                   "Saved to database", "success", 6000, no, indicator)
+        return out + ((new_idx,) if dropdown_rollback else ())
+
+    _nav_outputs = [
         Output("sa-session-store", "data", allow_duplicate=True),
         Output("sa-render-store", "data", allow_duplicate=True),
+        Output("sa-save-toast", "is_open", allow_duplicate=True),
+        Output("sa-save-toast", "children", allow_duplicate=True),
+        Output("sa-save-toast", "header", allow_duplicate=True),
+        Output("sa-save-toast", "icon", allow_duplicate=True),
+        Output("sa-save-toast", "duration", allow_duplicate=True),
+        Output("sa-nav-error", "data", allow_duplicate=True),
+        Output("sa-save-indicator", "children", allow_duplicate=True),
+    ]
+
+    @app.callback(
+        *_nav_outputs,
         Input("sa-prev-btn", "n_clicks"),
         State("sa-session-store", "data"),
         prevent_initial_call=True,
@@ -1902,11 +2056,11 @@ def build_standards_annotation_gui(
     def go_prev(n_clicks, session):
         if not n_clicks or session is None:
             raise dash.exceptions.PreventUpdate
-        return _navigate(session, -1)
+        idx = int(session.get("compound_idx", 0))
+        return _navigate_to(session, max(0, min(idx - 1, len(compound_names) - 1)))
 
     @app.callback(
-        Output("sa-session-store", "data", allow_duplicate=True),
-        Output("sa-render-store", "data", allow_duplicate=True),
+        *_nav_outputs,
         Input("sa-next-btn", "n_clicks"),
         State("sa-session-store", "data"),
         prevent_initial_call=True,
@@ -1914,11 +2068,12 @@ def build_standards_annotation_gui(
     def go_next(n_clicks, session):
         if not n_clicks or session is None:
             raise dash.exceptions.PreventUpdate
-        return _navigate(session, +1)
+        idx = int(session.get("compound_idx", 0))
+        # Circular: Next on the last compound goes back to compound 1.
+        return _navigate_to(session, (idx + 1) % max(len(compound_names), 1))
 
     @app.callback(
-        Output("sa-session-store", "data", allow_duplicate=True),
-        Output("sa-render-store", "data", allow_duplicate=True),
+        *_nav_outputs,
         Output("sa-compound-dd", "value", allow_duplicate=True),
         Input("sa-compound-dd", "value"),
         State("sa-session-store", "data"),
@@ -1930,20 +2085,65 @@ def build_standards_annotation_gui(
         new_idx = int(dd_value)
         if new_idx == int(session.get("compound_idx", 0)):
             raise dash.exceptions.PreventUpdate
-        name, checked_list, notes_by_chrom = _extract_session_for_save(session)
-        new_name = _get_compound_name(new_idx)
-        _save_compound_selections(name, checked_list, notes_by_chrom, new_name)
-        restored = _load_session_for_compound(new_name)
-        new_session = {
-            "compound_idx": new_idx,
-            "checked_peaks": restored["checked_peaks"],
-            "analyst_notes_by_chrom": restored["analyst_notes_by_chrom"],
+        # On a failed save the dropdown is rolled back to the current compound.
+        return _navigate_to(session, new_idx, dropdown_rollback=True)
+
+    # Loading overlay: shown in the browser the moment a navigation starts
+    # (button, arrow key or dropdown pick), hidden when the new compound's
+    # plots have been built (sa-render-done) or the save failed (sa-nav-error).
+    # A 60 s fail-safe hides it if the server never answers.
+    app.clientside_callback(
+        """
+        function(prevClicks, nextClicks, ddValue, session) {
+            var cc = window.dash_clientside.callback_context;
+            var trig = (cc && cc.triggered && cc.triggered.length) ? cc.triggered[0].prop_id : '';
+            if (trig.indexOf('sa-compound-dd') === 0) {
+                // Programmatic dropdown updates (after a render) must not show it.
+                if (!session || ddValue === null || ddValue === session.compound_idx) {
+                    return window.dash_clientside.no_update;
+                }
+            }
+            var el = document.getElementById('sa-loading-overlay');
+            if (el) { el.style.display = 'flex'; }
+            clearTimeout(window._saOverlayTimer);
+            window._saOverlayTimer = setTimeout(function() {
+                var o = document.getElementById('sa-loading-overlay');
+                if (o) { o.style.display = 'none'; }
+            }, 60000);
+            return window.dash_clientside.no_update;
         }
-        new_render = {
-            "compound_idx": new_idx,
-            "analyst_notes_by_chrom": restored["analyst_notes_by_chrom"],
+        """,
+        Output("sa-loading-overlay", "style", allow_duplicate=True),
+        Input("sa-prev-btn", "n_clicks"),
+        Input("sa-next-btn", "n_clicks"),
+        Input("sa-compound-dd", "value"),
+        State("sa-session-store", "data"),
+        prevent_initial_call=True,
+    )
+
+    app.clientside_callback(
+        """
+        function(renderDone, navError) {
+            clearTimeout(window._saOverlayTimer);
+            var el = document.getElementById('sa-loading-overlay');
+            if (el) { el.style.display = 'none'; }
+            return window.dash_clientside.no_update;
         }
-        return new_session, new_render, new_idx
+        """,
+        Output("sa-loading-overlay", "style", allow_duplicate=True),
+        Input("sa-render-done", "data"),
+        Input("sa-nav-error", "data"),
+        prevent_initial_call=True,
+    )
+
+    @app.callback(
+        Output("sa-exit-modal", "is_open"),
+        Input("sa-exit-open-btn", "n_clicks"),
+        Input("sa-exit-cancel-btn", "n_clicks"),
+        prevent_initial_call=True,
+    )
+    def toggle_exit_modal(_open, _cancel):
+        return ctx.triggered_id == "sa-exit-open-btn"
 
     @app.callback(
         Output("sa-exit-flag", "data"),
@@ -1956,7 +2156,10 @@ def build_standards_annotation_gui(
         if not n_clicks or session is None:
             raise dash.exceptions.PreventUpdate
         name, checked_list, notes_by_chrom = _extract_session_for_save(session)
-        _save_compound_selections(name, checked_list, notes_by_chrom)
+        try:
+            _save_compound_selections(name, checked_list, notes_by_chrom)
+        except Exception as exc:  # logged in _save_compound_selections; the app keeps running
+            return dash.no_update, f"Save failed — the app is still running: {type(exc).__name__}: {exc}"
         if read_only:
             logger.info("Analyst clicked Exit on read-only annotation run %s -- shutting down GUI server.", run_id)
             return True, "Closed (read-only; nothing saved). You may close this tab."
@@ -1967,6 +2170,8 @@ def build_standards_annotation_gui(
 
     @app.callback(
         Output("sa-status-div", "children", allow_duplicate=True),
+        Output("sa-exit-btn", "disabled"),
+        Output("sa-exit-cancel-btn", "disabled"),
         Input("sa-exit-flag", "data"),
         prevent_initial_call=True,
     )
@@ -1977,6 +2182,7 @@ def build_standards_annotation_gui(
                 if shutdown_holder[0]:
                     shutdown_holder[0]()
             threading.Thread(target=_shutdown, daemon=True).start()
+            return dash.no_update, True, True
         raise dash.exceptions.PreventUpdate
 
     # ── Run server ────────────────────────────────────────────────────────────
