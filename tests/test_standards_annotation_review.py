@@ -1901,6 +1901,128 @@ def test_annotation_run_lifecycle_revert_and_discard(project):
     assert tables["alignment_runs"].empty and tables["deposits"].empty
 
 
+def test_gui_navigation_toast_and_failed_save_keep_compound(project, monkeypatch):
+    app, callbacks = _build_gui(project, monkeypatch)
+    draft = db.get_draft_annotation_run(project)
+    session = {"compound_idx": 0, "checked_peaks": {"p2": True},
+               "analyst_notes_by_chrom": {"C18": "looks good"}}
+
+    out = callbacks["go_next"](1, session)
+    new_session, render, is_open, body, header, icon, duration, nav_error, indicator = out
+    assert is_open and icon == "success" and header == "Saved to database" and duration
+    assert nav_error is gui.dash.no_update
+    assert "C18" in str(body) and "looks good" in str(body)
+    assert render["compound_idx"] == new_session["compound_idx"] == 0
+    assert db.load_analyst_selections(project, draft)["peak_uid"].tolist() == ["p2"]
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(gui.sadb, "replace_compound_selections", fail)
+    out = callbacks["go_next"](1, {**session, "checked_peaks": {"p3": True}})
+    assert out[0] is gui.dash.no_update and out[1] is gui.dash.no_update  # stay on compound
+    assert out[2] is True and out[4] == "Save failed" and out[5] == "danger"
+    assert out[6] is None  # error toast stays until dismissed
+    assert out[7] is not gui.dash.no_update  # hides the loading overlay
+    assert "database is locked" in str(out[3])
+    assert db.load_analyst_selections(project, draft)["peak_uid"].tolist() == ["p2"]
+
+    flag, message = callbacks["save_and_exit"](1, session)
+    assert flag is gui.dash.no_update and "Save failed" in message
+
+    assert any(key.endswith("sa-render-done.data") or "sa-render-done.data" in key
+               for key in app.callback_map)
+    assert "analysis_gui" in app.config.assets_ignore
+    assert app.config.assets_folder.endswith("gui_assets")
+
+
+def _starting_compound(db_path, monkeypatch, names, annotation_run_id=None, return_app=False):
+    """Build the GUI for compounds *names* (in this order) and return the name it opens at
+    (and the Dash app when *return_app* is true)."""
+    expanded = pd.DataFrame([{
+        "compound_name": name, "compound_uid": f"c{name}", "mz_rt_uid": f"t{name}", "adduct": "[M+H]+",
+        "chromatography": "C18", "polarity": "POS", "filename": "file.h5",
+        "mz_theoretical": 100, "collision_energy_label": "CE",
+    } for name in names])
+    data = SimpleNamespace(
+        project_db_path=db_path, expanded_table=expanded,
+        ms1_df=pd.DataFrame(columns=["mz_rt_uid"]), ms2_df=pd.DataFrame(), tic_by_file={},
+    )
+    apps = []
+    real_dash = gui.dash.Dash
+    def create_dash(*args, **kwargs):
+        apps.append(real_dash(*args, **kwargs))
+        return apps[-1]
+    monkeypatch.setattr(gui.dash, "Dash", create_dash)
+    monkeypatch.setattr("werkzeug.serving.make_server", lambda *_: SimpleNamespace(
+        shutdown=lambda: None, serve_forever=lambda: None,
+    ))
+    monkeypatch.setattr("IPython.display.display", lambda *_: None)
+    monkeypatch.setattr(gui.time, "sleep", lambda _: None)
+    gui.build_standards_annotation_gui(
+        data, {"project": {"standards_run_name": "run", "owner": "jgi"}}, port=0,
+        annotation_run_id=annotation_run_id,
+    )
+    name = names[apps[-1].layout.children[0].data["compound_idx"]]
+    return (name, apps[-1]) if return_app else name
+
+
+def test_gui_starting_compound_fresh_paused_and_revisited(tmp_path, monkeypatch):
+    path = str(tmp_path / "start.duckdb")
+    db.create_project_db(path)
+    names = ["A", "B", "C", "D"]
+    with duckdb.connect(path) as conn:
+        for name in ["D", "B", "A", "C"]:  # database order deliberately differs from GUI order
+            conn.execute(f"INSERT INTO sa_compounds VALUES ('c{name}', '{name}', 'key{name}', '', '', '[M+H]+', 'POS', 100)")
+            conn.execute(f"INSERT INTO sa_extraction_targets VALUES ('t{name}', 'c{name}', 'file.h5', 'C18', 0, 10, 'CE', 'annotation')")
+    db.save_peaks_to_db(path, [
+        dict(peak_uid=f"p{name}", compound_uid=f"c{name}", compound_name=name, inchi_key=f"key{name}",
+             adduct="[M+H]+", polarity="POS", chromatography="C18", filename="file.h5",
+             mz_rt_uid=f"t{name}", mz_theoretical=100, rt_peak=1, rt_min=0.9, rt_max=1.1,
+             peak_intensity=100, mz_observed=100, peak_num=1, is_manual=False,
+             collision_energy_label="CE")
+        for name in names
+    ])
+
+    # 1) fresh analysis -> compound 1
+    assert _starting_compound(path, monkeypatch, names) == "A"
+
+    # 2) paused analysis -> first compound without a peak selection / no-good choice,
+    #    even though the saved checkpoint points elsewhere
+    def save(name, peaks=(), no_good=()):
+        db.replace_compound_selections(path, name, [f"c{name}"], [(p, "") for p in peaks], {}, ["C18"],
+                                       resume_compound="D", no_good_peaks=list(no_good))
+    save("A", peaks=["pA"])
+    save("B", no_good=[("C18", "POS")])
+    save("D", peaks=["pD"])
+    assert db.load_gui_checkpoint(path) == "D"
+    assert _starting_compound(path, monkeypatch, names) == "C"
+
+    # 3) completed analysis, frozen and revisited -> compound 1
+    save("C", peaks=["pC"])
+    run_id = db.get_draft_annotation_run(path)
+    db.freeze_annotation_run(path, run_id, "/outputs/annotation_run")
+    assert _starting_compound(path, monkeypatch, names) == "A"  # new draft cloned from frozen
+    assert db.get_draft_annotation_run(path) != run_id
+    assert _starting_compound(path, monkeypatch, names, annotation_run_id=run_id) == "A"  # read-only view
+
+
+def test_gui_next_wraps_from_last_compound_to_first(tmp_path, monkeypatch):
+    path = str(tmp_path / "wrap.duckdb")
+    db.create_project_db(path)
+    names = ["A", "B"]
+    with duckdb.connect(path) as conn:
+        for name in names:
+            conn.execute(f"INSERT INTO sa_compounds VALUES ('c{name}', '{name}', 'key{name}', '', '', '[M+H]+', 'POS', 100)")
+            conn.execute(f"INSERT INTO sa_extraction_targets VALUES ('t{name}', 'c{name}', 'file.h5', 'C18', 0, 10, 'CE', 'annotation')")
+    _, app = _starting_compound(path, monkeypatch, names, return_app=True)
+    callbacks = {v["callback"].__wrapped__.__name__: v["callback"].__wrapped__
+                 for v in app.callback_map.values() if "callback" in v}
+    last = {"compound_idx": 1, "checked_peaks": {"__no_good__:C18:POS": True}, "analyst_notes_by_chrom": {}}
+    assert callbacks["go_next"](1, last)[0]["compound_idx"] == 0
+    first = {"compound_idx": 0, "checked_peaks": {"__no_good__:C18:POS": True}, "analyst_notes_by_chrom": {}}
+    assert callbacks["go_prev"](1, first)[0]["compound_idx"] == 0  # Prev still stops at the first compound
+
+
 def test_gui_edits_new_draft_and_views_frozen_run_read_only(project, monkeypatch):
     db.freeze_annotation_run(project, 1, "/outputs/annotation_run_1")
     app, callbacks = _build_gui(project, monkeypatch)

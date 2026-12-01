@@ -1,6 +1,7 @@
-/* Metatlas targeted curation GUI.
- * Served automatically by Dash from this assets/ folder.
- * --ui-scale is set on #root-container from gui_width / gui_height config.
+/* Shared styles for the metatlas2 Dash GUIs (targeted curation, standards annotation).
+ * Served from metatlas2/shared_tools/gui_assets/ (see metatlas2/shared_tools/gui_style.py).
+ * App-specific rules live in analysis_gui.css and standards_annotation_gui.css.
+ * --ui-scale may be set on the app root (targeted GUI: from gui_width / gui_height).
  */
 
 :root {
@@ -87,26 +88,6 @@ body {
 .header-actions { display: flex; gap: 6px; }
 .header-btn { font-weight: 500; }
 
-/* ---------- Panels ---------- */
-.app-main { padding: 0 4px; }
-/* The left panel is sized by the plot column (the inner wrapper is absolutely
- * positioned, so it does not add to the row height).  Note cards share the
- * spare height in proportion to their option count; if the content ever
- * exceeds the plot height, the panel scrolls instead of growing. */
-.left-panel { position: relative; }
-.left-panel-inner {
-  position: absolute;
-  inset: 0 calc(var(--bs-gutter-x) * 0.5);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  overflow-y: auto;
-}
-.left-panel-inner > .panel-card { flex-shrink: 0; }
-.note-card .section-body { display: flex; flex-direction: column; flex: 1 1 auto; }
-.note-card .note-options { flex: 1 1 auto; justify-content: space-evenly; }
-.plot-panel { display: flex; flex-direction: column; gap: 12px; }
-
 .panel-card {
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -122,22 +103,6 @@ body {
   color: var(--text);
 }
 .panel-card .section-body { padding: 8px 12px; }
-
-.compound-dd { font-size: calc(1.05rem * var(--ui-scale)); font-weight: 600; }
-.compound-dd .Select-control { border-color: var(--border-strong); }
-.id-notes {
-  margin-top: 8px;
-  max-height: 110px;
-  overflow-y: auto;
-  white-space: pre-line;
-  font-size: 0.85rem;
-  color: var(--text-muted);
-  background: #f8fafc;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 6px 8px;
-}
-.analyst-notes { font-size: 0.9rem; resize: vertical; min-height: 44px; }
 
 /* Note options (radio / checklist) with hotkey badges */
 .note-options { display: flex; flex-direction: column; gap: 2px; }
@@ -230,8 +195,6 @@ kbd,
 /* ---------- Alerts, overlay, toast ---------- */
 .app-alert { margin: 0; padding: 8px 12px; font-size: 0.9rem; border-radius: var(--radius); }
 .app-alert-strong { font-size: 1.05rem; font-weight: 700; text-align: center; }
-#error-banner:empty { display: none; }
-#error-banner { display: flex; flex-direction: column; gap: 6px; }
 
 .loading-overlay {
   position: fixed;
@@ -268,39 +231,3 @@ kbd,
 .toast-time { margin-top: 4px; font-size: 0.75rem; color: var(--text-muted); }
 .save-exit-status:empty { display: none; }
 .save-exit-status { margin-top: 8px; }
-
-/* ---------- Offcanvas panels ---------- */
-.help-offcanvas { width: 440px !important; }
-.guide-offcanvas { width: 600px !important; }
-.offcanvas-heading {
-  margin: 14px 0 6px;
-  font-size: 0.9rem;
-  font-weight: 700;
-  color: var(--text);
-}
-.shortcut-table td,
-.guide-table td { vertical-align: middle; border-color: var(--border); font-size: 0.88rem; }
-.shortcut-table .kbd-cell { width: 64px; text-align: center; }
-.guide-table td:first-child { white-space: nowrap; font-weight: 600; }
-.guide-list,
-.guide-text { font-size: 0.88rem; color: var(--text); }
-.guide-list { padding-left: 1.2rem; }
-.swatch-line {
-  display: inline-block;
-  width: 18px;
-  height: 0;
-  border-top: 3px solid var(--swatch);
-  margin-right: 6px;
-  vertical-align: middle;
-}
-.swatch-line.dashed { border-top-style: dashed; }
-.swatch-box {
-  display: inline-block;
-  width: 12px;
-  height: 12px;
-  background: var(--swatch);
-  border-radius: 2px;
-  margin-right: 4px;
-  vertical-align: middle;
-}
-.swatch-tri { margin-right: 6px; font-size: 0.8rem; }

@@ -7,7 +7,7 @@ where = ["."]
 include = ["metatlas2*"]
 
 [tool.setuptools.package-data]
-"metatlas2.targeted" = ["assets/*.css"]
+"metatlas2.shared_tools" = ["gui_assets/*.css"]
 
 [project]
 name = "metatlas2"

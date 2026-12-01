@@ -13,12 +13,11 @@ import dash
 import dash_bootstrap_components as dbc
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
-import plotly.io as pio
 from dash import Input, Output, Patch, State, ctx, dcc, html
 from dash_extensions import EventListener
 
 import metatlas2.shared_tools.database_interact as dbi
+import metatlas2.shared_tools.gui_style as gui_style
 import metatlas2.shared_tools.logging_config as lcf
 import metatlas2.targeted.create_curation_container as ccc
 from metatlas2.targeted.note_options import (
@@ -28,33 +27,11 @@ from metatlas2.targeted.note_options import (
 
 logger = lcf.get_logger("analysis_gui")
 
-# ---------------------------------------------------------------------------
-# Visual constants shared by the layout, the CSS (assets/analysis_gui.css) and
-# the Plotly template.  Semantic trace colors (green bounds, orange suggestions,
-# purple atlas RT, isomer red/blue) are intentionally unchanged.
-# ---------------------------------------------------------------------------
-FONT_STACK = "Arial, Helvetica, 'Liberation Sans', sans-serif"
-_TEXT_COLOR = "#1f2933"
-_AXIS_COLOR = "#9aa5b1"
-
-pio.templates["metatlas"] = go.layout.Template(
-    layout=dict(
-        font=dict(family=FONT_STACK, size=15, color=_TEXT_COLOR),
-        paper_bgcolor="white",
-        plot_bgcolor="white",
-        xaxis=dict(showline=True, linecolor=_AXIS_COLOR, ticks="outside", tickcolor=_AXIS_COLOR,
-                   showgrid=False, zeroline=False, automargin=True,
-                   title=dict(font=dict(size=18), standoff=14), tickfont=dict(size=16)),
-        yaxis=dict(showline=True, linecolor=_AXIS_COLOR, ticks="outside", tickcolor=_AXIS_COLOR,
-                   showgrid=False, zeroline=False, automargin=True,
-                   title=dict(font=dict(size=18), standoff=16), tickfont=dict(size=16),
-                   exponentformat="e"),
-        hoverlabel=dict(bgcolor="white", bordercolor="#cbd2d9",
-                        font=dict(family=FONT_STACK, size=15, color=_TEXT_COLOR)),
-        title=dict(font=dict(family=FONT_STACK, size=18, color=_TEXT_COLOR)),
-    )
-)
-_TEMPLATE_JSON = pio.templates["metatlas"].to_plotly_json()
+# Shared look (fonts, Plotly "metatlas" template, CSS) lives in
+# metatlas2/shared_tools/gui_style.py and shared_tools/gui_assets/.  Semantic
+# trace colors (green bounds, orange suggestions, purple atlas RT, isomer
+# red/blue) are set below and are intentionally unchanged.
+_TEMPLATE_JSON = gui_style.TEMPLATE_JSON
 
 # Max points per file kept on the (invisible) hover/click trace.
 _MAX_HOVER_PTS = 75
@@ -132,6 +109,7 @@ def build_dash_app(
             requests_pathname_prefix=requests_prefix,
             suppress_callback_exceptions=True,
             update_title=None,  # no "Updating..." flicker in the browser tab
+            **gui_style.dash_assets_kwargs("analysis_gui.css"),
         )
         app.title = f"{project_shortname} | {chrom} | {pol} | {atlas_category}-{atlas_name} | RTA{rta} | TGA{tga}"
         logger.debug("App built successfully")
