@@ -1,0 +1,78 @@
+/* Targeted curation GUI (metatlas2/targeted/analysis_gui.py).
+ * Loaded together with metatlas_gui.css, which holds the shared look.
+ */
+
+/* ---------- Panels ---------- */
+.app-main { padding: 0 4px; }
+/* The left panel is sized by the plot column (the inner wrapper is absolutely
+ * positioned, so it does not add to the row height).  Note cards share the
+ * spare height in proportion to their option count; if the content ever
+ * exceeds the plot height, the panel scrolls instead of growing. */
+.left-panel { position: relative; }
+.left-panel-inner {
+  position: absolute;
+  inset: 0 calc(var(--bs-gutter-x) * 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+.left-panel-inner > .panel-card { flex-shrink: 0; }
+.note-card .section-body { display: flex; flex-direction: column; flex: 1 1 auto; }
+.note-card .note-options { flex: 1 1 auto; justify-content: space-evenly; }
+.plot-panel { display: flex; flex-direction: column; gap: 12px; }
+
+.compound-dd { font-size: calc(1.05rem * var(--ui-scale)); font-weight: 600; }
+.compound-dd .Select-control { border-color: var(--border-strong); }
+.id-notes {
+  margin-top: 8px;
+  max-height: 110px;
+  overflow-y: auto;
+  white-space: pre-line;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+.analyst-notes { font-size: 0.9rem; resize: vertical; min-height: 44px; }
+
+#error-banner:empty { display: none; }
+#error-banner { display: flex; flex-direction: column; gap: 6px; }
+
+/* ---------- Offcanvas panels ---------- */
+.help-offcanvas { width: 440px !important; }
+.guide-offcanvas { width: 600px !important; }
+.offcanvas-heading {
+  margin: 14px 0 6px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--text);
+}
+.shortcut-table td,
+.guide-table td { vertical-align: middle; border-color: var(--border); font-size: 0.88rem; }
+.shortcut-table .kbd-cell { width: 64px; text-align: center; }
+.guide-table td:first-child { white-space: nowrap; font-weight: 600; }
+.guide-list,
+.guide-text { font-size: 0.88rem; color: var(--text); }
+.guide-list { padding-left: 1.2rem; }
+.swatch-line {
+  display: inline-block;
+  width: 18px;
+  height: 0;
+  border-top: 3px solid var(--swatch);
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.swatch-line.dashed { border-top-style: dashed; }
+.swatch-box {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  background: var(--swatch);
+  border-radius: 2px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.swatch-tri { margin-right: 6px; font-size: 0.8rem; }
