@@ -347,3 +347,30 @@ class TestPortableAtlasSelector:
     def test_tags_allowed_on_nersc(self, monkeypatch):
         monkeypatch.delenv("METATLAS2_PORTABLE", raising=False)
         assert ldt.normalize_atlas_selector({"tags": ["EMA"]}, "TEST ATLAS") == (["EMA"], None)
+
+
+class TestMs2ScanAndMarkerParams:
+
+    @pytest.mark.parametrize("value", [None, 1, 5])
+    def test_top_n_scans_accepts_null_or_positive_int(self, value):
+        params = ldt._validate_targeted_analysis_params({"ms2_top_n_scans_per_compound_file": value}, "test")
+        assert params["ms2_top_n_scans_per_compound_file"] == value
+
+    def test_top_n_scans_defaults_to_keep_all(self):
+        assert ldt._validate_targeted_analysis_params({}, "test")["ms2_top_n_scans_per_compound_file"] is None
+
+    @pytest.mark.parametrize("value", [0, -1, True, 2.5, "3"])
+    def test_top_n_scans_rejects_invalid(self, value):
+        with pytest.raises(ValueError, match="ms2_top_n_scans_per_compound_file"):
+            ldt._validate_targeted_analysis_params({"ms2_top_n_scans_per_compound_file": value}, "test")
+
+    def test_old_keep_top_scan_key_is_rejected(self):
+        with pytest.raises(ValueError, match="replaced by ms2_top_n_scans_per_compound_file"):
+            ldt._validate_targeted_analysis_params({"keep_top_scan_per_compound_file": True}, "test")
+
+    def test_max_markers_default_and_validation(self):
+        assert ldt._validate_gui_params({})["gui_max_ms2_markers"] == 500
+        assert ldt._validate_gui_params({"gui_max_ms2_markers": 50})["gui_max_ms2_markers"] == 50
+        for bad in (0, True, 1.5):
+            with pytest.raises(ValueError, match="gui_max_ms2_markers"):
+                ldt._validate_gui_params({"gui_max_ms2_markers": bad})

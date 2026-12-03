@@ -4,7 +4,7 @@ GENERAL:
   max_workers:
 GUI:
   gui_require_all_evaluated: false
-  gui_top_n_hits: 20
+  gui_max_ms2_markers: 500
   gui_lcmsruns_colors:
     ISTD: blue
     QC: blue

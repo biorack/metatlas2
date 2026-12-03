@@ -324,60 +324,69 @@ def _filter_out_ms2_data(ms2_df, ms1_df, min_score, min_frags):
 
     return ms2_df, ms1_df
 
-def _keep_top_scan_per_compound_file(ms2_df: pd.DataFrame) -> pd.DataFrame:
-    """Retain only the highest-scoring scan per ``(mz_rt_uid, filename)`` group.
+def _frag_intensity_sum(frag_ints) -> float:
+    """Return the summed fragment intensity of one MS2 scan (0.0 when empty)."""
+    if frag_ints is None:
+        return 0.0
+    arr = np.asarray(frag_ints, dtype=np.float64)
+    return float(np.nansum(arr)) if arr.size else 0.0
 
-    For each ``(mz_rt_uid, filename)`` group the scan whose best hit score is
-    highest is kept; all other scans in that group are dropped.  The best hit
-    score for a scan is defined as the ``score`` field of the first element of
-    its ``hits`` list (hits are stored in descending score order), or ``-1``
-    when the ``hits`` list is empty.
+def _best_hit_score(hits) -> float:
+    """Return the top hit score for a scan (hits are score-sorted), or -1 if none."""
+    if isinstance(hits, list) and hits and isinstance(hits[0], dict):
+        try:
+            score = float(hits[0].get('score', -1.0))
+        except (TypeError, ValueError):
+            return -1.0
+        return score if np.isfinite(score) else -1.0
+    return -1.0
 
-    This filter is applied **after** :func:`_assign_hits` so that every scan
-    already has its ``hits`` list populated.  It runs **before**
-    :func:`_filter_out_ms2_data` so that the compound-level gate operates on
-    the already-reduced set of scans, saving memory.
+def _keep_top_n_scans_per_compound_file(ms2_df: pd.DataFrame, top_n: int | None) -> pd.DataFrame:
+    """Retain the ``top_n`` best MS2 scans per ``(mz_rt_uid, filename)`` group.
 
-    When ``keep_top_scan_per_compound_file=False`` in the workflow params this
-    function is not called and all scans are forwarded unchanged.
+    Scans are ranked by best hit score descending (the ``score`` of the first
+    element of the scan's score-sorted ``hits`` list), then by summed fragment
+    intensity descending.  Scans without hits score ``-1`` so they rank below
+    every scan with a hit and are ordered among themselves by fragment
+    intensity.  A group with fewer than ``top_n`` scored scans is therefore
+    topped up with its most intense unscored scans.
+
+    This runs **after** :func:`_assign_hits` and **before**
+    :func:`_filter_out_ms2_data`.  When ``top_n`` is ``None`` every scan is
+    kept unchanged.
 
     Args:
-        ms2_df: Wide-format MS2 DataFrame (one row per scan) with a ``hits``
-                column populated by :func:`_assign_hits`.
+        ms2_df: Wide-format MS2 DataFrame (one row per scan) with ``hits`` and
+                ``frag_ints`` columns.
+        top_n:  Maximum scans to keep per compound per file, or ``None`` to
+                keep all scans.
 
     Returns:
-        Filtered MS2 DataFrame with at most one scan row per
-        ``(mz_rt_uid, filename)`` group.
+        Filtered MS2 DataFrame with at most ``top_n`` scan rows per
+        ``(mz_rt_uid, filename)`` group, in its original row order.
     """
-    if ms2_df.empty:
+    if ms2_df.empty or top_n is None:
         return ms2_df
 
     starting_scans = len(ms2_df)
     starting_uids = ms2_df['mz_rt_uid'].nunique()
 
-    def _best_score(hits):
-        """Return the top hit score for a scan, or -1 if no hits."""
-        if isinstance(hits, list) and hits and isinstance(hits[0], dict):
-            return hits[0].get('score', -1.0)
-        return -1.0
-
-    best_scores = ms2_df['hits'].apply(_best_score)
-    # For each (mz_rt_uid, filename) group, find the index of the row with the
-    # highest best_score.  idxmax() returns the first occurrence on ties.
-    group_best_idx = (
-        best_scores
-        .groupby([ms2_df['mz_rt_uid'], ms2_df['filename']])
-        .idxmax()
+    ms2_df = ms2_df.reset_index(drop=True)
+    ranked = ms2_df.assign(
+        _best_score=ms2_df['hits'].map(_best_hit_score),
+        _frag_int_sum=ms2_df['frag_ints'].map(_frag_intensity_sum),
     )
-    ms2_df = ms2_df.loc[group_best_idx.values].reset_index(drop=True)
+    # Stable sort keeps original order for exact ties.
+    ranked = ranked.sort_values(['_best_score', '_frag_int_sum'], ascending=[False, False], kind='mergesort')
+    keep_idx = ranked.groupby(['mz_rt_uid', 'filename'], sort=False).head(top_n).index
+    ms2_df = ms2_df.loc[np.sort(keep_idx.to_numpy())].reset_index(drop=True)
 
     logger.info(
-        f"keep_top_scan_per_compound_file: reduced MS2 from {starting_scans} scans "
+        f"ms2_top_n_scans_per_compound_file={top_n}: reduced MS2 from {starting_scans} scans "
         f"({starting_uids} compounds) to {len(ms2_df)} scans "
         f"({ms2_df['mz_rt_uid'].nunique()} compounds)."
     )
     return ms2_df
-
 
 def _assign_hits(ms2_df, results_map):
     """Assign scored hits back to every row of ms2_df in a single O(n) pass.
@@ -551,8 +560,7 @@ def find_ms2_hits(auto_id_obj):
     # Free the hit-record dict now that jobs are built
     del results_map
 
-    if wp.get('keep_top_scan_per_compound_file', True):
-        ms2_df = _keep_top_scan_per_compound_file(ms2_df)
+    ms2_df = _keep_top_n_scans_per_compound_file(ms2_df, wp.get('ms2_top_n_scans_per_compound_file'))
 
     ms2_df, ms1_df = _filter_out_ms2_data(ms2_df, auto_id_obj.experimental_data.ms1_df, wp.get('ms2_min_score', 0), wp.get('ms2_min_matching_frags', 0))
 

@@ -168,7 +168,7 @@ GENERAL:
 
 GUI:
   gui_require_all_evaluated: false
-  gui_top_n_hits: 10
+  gui_max_ms2_markers: 500
   gui_lcmsruns_colors:
     ISTD: blue
     QC: orange
@@ -220,7 +220,7 @@ Each `ATLAS` mapping must contain exactly one of `tags` or `uid`. Atlas tag sele
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `gui_require_all_evaluated` | bool | `true` | Require all compounds to have an MS2 note selection before the summary cell can run. |
-| `gui_top_n_hits` | int | `10` | Number of top MS2 hits to display per compound in the GUI. |
+| `gui_max_ms2_markers` | int | `500` | Maximum MS2 scan markers (triangles) drawn on the EIC plot per compound. Scans at the same RT (to 0.001 min) share one marker; if more distinct RTs fall in the plotted span, the best-scoring are drawn and a warning is logged. The MS2 spectrum panel is not capped: every scan in the RT window can be stepped through, best hit score first. |
 | `gui_lcmsruns_colors` | dict | `{}` | Map from LCMS run category to color (e.g. `ISTD: blue`). Used to color-code run traces in the GUI. |
 | `gui_width` | float | `null` | Optional GUI width override in pixels. |
 | `gui_height` | float | `null` | Optional GUI height override in pixels. |
@@ -322,7 +322,7 @@ TARGETED_ANALYSES:
             ms2_min_matching_frags: 0
             ms2_mz_tolerance_ppm: 20.0
             ms2_frag_mz_tolerance: 0.05
-            keep_top_scan_per_compound_file: true
+            ms2_top_n_scans_per_compound_file:
             create_curation_notebooks: true
             upload_to_gdrive: false
             skip_outputs:
@@ -380,7 +380,7 @@ The `exclude_lcmsruns` step keys are:
 | `ms1_min_peak_intensity` | float | `1e5` | Minimum peak intensity required for a compound to be retained. |
 | `ms1_min_num_points` | int | `5` | Minimum number of MS1 data points required across the peak window. |
 | `only_keep_data_in_feature` | bool | `false` | Only retain data points within the RT feature window. |
-| `keep_top_scan_per_compound_file` | bool | `true` | Keep only the highest-intensity MS2 scan per compound per file. |
+| `ms2_top_n_scans_per_compound_file` | int or empty | empty | Keep at most N MS2 scans per compound per file after hit detection, ranked by best hit score, then summed fragment intensity (which orders scans without hits). Leave empty to keep every scan. |
 | `suggested_min_conf` | float | `0.75` | Minimum confidence threshold for auto-suggested RT bounds. |
 
 **MS2 / identification parameters**
@@ -396,7 +396,7 @@ The `exclude_lcmsruns` step keys are:
 
 **GUI parameters**
 
-> **Note:** GUI parameters (`gui_require_all_evaluated`, `gui_top_n_hits`, `gui_lcmsruns_colors`) are set globally in the top-level `GUI` section of the config, not per-analysis. They can be overridden at runtime via the `OVERRIDE_PARAMS` cell in the curation notebook.
+> **Note:** GUI parameters (`gui_require_all_evaluated`, `gui_max_ms2_markers`, `gui_lcmsruns_colors`) are set globally in the top-level `GUI` section of the config, not per-analysis. They can be overridden at runtime via the `OVERRIDE_PARAMS` cell in the curation notebook.
 
 ---
 

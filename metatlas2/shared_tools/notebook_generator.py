@@ -129,7 +129,7 @@ def _make_params_cell(run_params: dict, auto_id_obj: "AutoIdentification") -> nb
         "gui_width",
         "gui_height",
         "gui_require_all_evaluated",
-        "gui_top_n_hits",
+        "gui_max_ms2_markers",
         "gui_lcmsruns_colors",
         "note_options_overrides",
         "skip_outputs",

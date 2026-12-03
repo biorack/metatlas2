@@ -72,24 +72,77 @@ def test_ms1_patch_equals_full_render(gui):
     moves = [
         (4.75, 5.30),  # small nudge
         (4.60, 5.10),  # no longer overlaps isoleucine -> its box turns blue
-        (4.20, 5.00),  # expanded window shifts -> MS2 marker set and y-range change
+        (4.20, 5.00),  # expanded window shifts -> y-range changes
         (4.70, 5.60),  # overlap again -> red
     ]
     prev_state = s0
-    markers_seen = set()
+    marker_idx = len(fig["data"]) - 1
     for rt_min, rt_max in moves:
         st = _state(prev_state, rt_min=rt_min, rt_max=rt_max)
         out, _, key = ms1(st, "linear", key)
         assert isinstance(out, dash.Patch), f"expected a Patch for move to {(rt_min, rt_max)}"
+        # MS2 markers depend only on the span, so RT drags never re-send them.
+        touched = {op["location"][1] for op in _jsonify(out)["operations"] if op["location"][0] == "data"}
+        assert marker_idx not in touched
         fig = _apply_patch(fig, out)
 
         full, _, _ = ms1(st, "linear", None)
         assert fig == _jsonify(full), f"patched figure diverged from full render at {(rt_min, rt_max)}"
-        markers_seen.add(tuple(fig["data"][-1]["x"]))
         prev_state = st
 
     assert _iso_colors(_jsonify(ms1(_state(s0, rt_min=4.6, rt_max=5.1), "linear", None)[0]))[0] == "rgba(150,205,255,0.28)"
-    assert len(markers_seen) > 1, "test should exercise a change in MS2 markers"
+
+
+def _marker_trace(fig):
+    return next(t for t in fig["data"] if t.get("marker", {}).get("symbol") == "triangle-up")
+
+
+def _distinct_rts_in_span(obj, uid, span):
+    df = obj.experimental_data.ms2_df
+    rts = df.loc[df["mz_rt_uid"] == uid, "scan_rt"].round(3)
+    return sorted(set(rts[(rts >= span[0]) & (rts <= span[1])]))
+
+
+@pytest.mark.parametrize("scale", ["linear", "log"])
+def test_ms2_markers_cover_every_scan_rt_in_span(gui, scale):
+    obj, _, cb, s0 = gui
+    fig, _, key = cb["update_ms1_figure"](s0, scale, None)
+    fig = _jsonify(fig)
+    uid = obj.experimental_data.curation_df.iloc[s0["compound_idx"]]["mz_rt_uid"]
+    markers = _marker_trace(fig)
+    assert markers["yaxis"] == "y2"
+    assert fig["layout"]["yaxis2"]["range"] == [0, 1]
+    # Positive y on a fixed overlay axis, so markers also render on a log axis.
+    assert all(0 < y < 1 for y in markers["y"])
+    expected = _distinct_rts_in_span(obj, uid, key["fig"]["span"])
+    assert expected and sorted(markers["x"]) == expected
+
+
+def test_ms2_markers_capped_by_score(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(agu.logger, "warning", lambda msg, *a, **k: warnings.append(str(msg)))
+    obj = make_gui_obj(n_files=12, n_points=400, n_ms2=40)
+    obj.override_parameters = {"gui_max_ms2_markers": 5}
+    app = agu.build_dash_app(obj)
+    ms1 = next(e["callback"].__wrapped__ for e in app.callback_map.values()
+               if "callback" in e and e["callback"].__wrapped__.__name__ == "update_ms1_figure")
+    s0 = app.layout.children[0].data
+    fig, _, key = ms1(s0, "linear", None)
+    xs = _marker_trace(_jsonify(fig))["x"]
+    assert len(xs) == 5
+
+    uid = obj.experimental_data.curation_df.iloc[s0["compound_idx"]]["mz_rt_uid"]
+    span = key["fig"]["span"]
+    df = obj.experimental_data.ms2_df
+    df = df[(df["mz_rt_uid"] == uid)].assign(rt=lambda d: d["scan_rt"].round(3))
+    df = df[(df["rt"] >= span[0]) & (df["rt"] <= span[1])]
+    best = df.assign(score=df["hits"].map(lambda h: max((x["score"] for x in h), default=-1.0)))
+    best = best.groupby("rt")["score"].max().sort_values(ascending=False)
+    assert len(best) > 5
+    assert set(xs) <= set(best.index) and min(best[xs]) >= best.iloc[4]
+    assert sum("gui_max_ms2_markers" in w for w in warnings) == 1
+    ms1(_state(s0, ms1_note=s0.get("ms1_note")), "linear", None)  # full redraw again: warned once per compound
+    assert sum("gui_max_ms2_markers" in w for w in warnings) == 1
 
 
 def test_ms1_patch_equals_full_render_log_scale(gui):
@@ -142,10 +195,10 @@ def test_highlight_click_roundtrip(gui):
     assert again["highlighted_files"] == []
 
 
-def _expected_ms2_count(obj, uid, lo, hi, top_n=20):
+def _expected_ms2_count(obj, uid, lo, hi):
     df = obj.experimental_data.ms2_df
     sub = df[(df["mz_rt_uid"] == uid) & (df["scan_rt"] >= lo) & (df["scan_rt"] <= hi)]
-    return min(top_n, len(sub))
+    return len(sub)
 
 
 def test_ms2_scan_counts_follow_rt_window(gui):

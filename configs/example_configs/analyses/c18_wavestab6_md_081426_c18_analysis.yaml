@@ -8,7 +8,7 @@ GUI:
   gui_width:
   gui_height:
   gui_require_all_evaluated: true
-  gui_top_n_hits: 10
+  gui_max_ms2_markers: 500
   gui_lcmsruns_colors:
     ISTD: blue
     QC: orange
@@ -79,7 +79,7 @@ TARGETED_ANALYSES:
             ms2_min_matching_frags: 0
             ms2_mz_tolerance_ppm: 20.0
             ms2_frag_mz_tolerance: 0.05
-            keep_top_scan_per_compound_file: true
+            ms2_top_n_scans_per_compound_file:
             create_curation_notebooks: true
             upload_to_gdrive: true
             skip_outputs:
@@ -115,7 +115,7 @@ TARGETED_ANALYSES:
             ms2_min_matching_frags: 0
             ms2_mz_tolerance_ppm: 20.0
             ms2_frag_mz_tolerance: 0.05
-            keep_top_scan_per_compound_file: true
+            ms2_top_n_scans_per_compound_file:
             create_curation_notebooks: true
             upload_to_gdrive: true
             skip_outputs:
@@ -152,7 +152,7 @@ TARGETED_ANALYSES:
             ms2_min_matching_frags: 0
             ms2_mz_tolerance_ppm: 20.0
             ms2_frag_mz_tolerance: 0.05
-            keep_top_scan_per_compound_file: true
+            ms2_top_n_scans_per_compound_file:
             create_curation_notebooks: true
             upload_to_gdrive: true
             skip_outputs:
@@ -188,7 +188,7 @@ TARGETED_ANALYSES:
             ms2_min_matching_frags: 0
             ms2_mz_tolerance_ppm: 20.0
             ms2_frag_mz_tolerance: 0.05
-            keep_top_scan_per_compound_file: true
+            ms2_top_n_scans_per_compound_file:
             create_curation_notebooks: true
             upload_to_gdrive: true
             skip_outputs:

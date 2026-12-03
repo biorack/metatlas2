@@ -30,6 +30,7 @@ from metatlas2.targeted.ms2_hit_detection import (
     _align_spectra_for_plotting,
     _assign_hits,
     _filter_out_ms2_data,
+    _keep_top_n_scans_per_compound_file,
     _no_match_alignment,
     _process_compound_batch,
     find_ms2_hits,
@@ -161,7 +162,7 @@ def test_keyless_ms2_scans_skip_reference_lookup(monkeypatch):
             params={
                 "ms2_min_score": 0,
                 "ms2_min_matching_frags": 0,
-                "keep_top_scan_per_compound_file": False,
+                "ms2_top_n_scans_per_compound_file": None,
             },
         ),
         polarity="POS",
@@ -790,3 +791,50 @@ class TestProcessCompoundBatchPrecursorAddition:
     def test_no_refs_returns_none_key(self):
         *_, added_key = _process_compound_batch(self._job([self._scan()], []))
         assert added_key is None
+
+# ===========================================================================
+# _keep_top_n_scans_per_compound_file
+# ===========================================================================
+
+def _scan(uid, filename, rt, score=None, frag_ints=(1.0,)):
+    hits = [] if score is None else [{"score": score}]
+    return {"mz_rt_uid": uid, "filename": filename, "scan_rt": rt, "hits": hits, "frag_ints": list(frag_ints)}
+
+
+class TestKeepTopNScansPerCompoundFile:
+
+    def test_none_keeps_every_scan(self):
+        df = pd.DataFrame([_scan("a", "f1", 1.0, 0.9), _scan("a", "f1", 1.1), _scan("a", "f1", 1.2, 0.1)])
+        out = _keep_top_n_scans_per_compound_file(df, None)
+        assert len(out) == 3
+
+    def test_ranks_by_score_then_tops_up_with_most_intense_unscored(self):
+        df = pd.DataFrame([
+            _scan("a", "f1", 1.0, None, frag_ints=(5.0, 5.0)),   # unscored, sum 10
+            _scan("a", "f1", 1.1, 0.2),
+            _scan("a", "f1", 1.2, None, frag_ints=(50.0,)),      # unscored, sum 50
+            _scan("a", "f1", 1.3, 0.8),
+            _scan("a", "f1", 1.4, None, frag_ints=(1.0,)),       # unscored, sum 1
+        ])
+        out = _keep_top_n_scans_per_compound_file(df, 3)
+        assert sorted(out["scan_rt"]) == [1.1, 1.2, 1.3]
+
+    def test_unscored_group_ranked_by_summed_fragment_intensity(self):
+        df = pd.DataFrame([
+            _scan("a", "f1", 1.0, None, frag_ints=(1.0, 1.0)),
+            _scan("a", "f1", 1.1, None, frag_ints=(9.0, 9.0)),
+            _scan("a", "f1", 1.2, None, frag_ints=(3.0,)),
+        ])
+        out = _keep_top_n_scans_per_compound_file(df, 1)
+        assert out["scan_rt"].tolist() == [1.1]
+
+    def test_limit_is_per_compound_and_file(self):
+        rows = [_scan(uid, fn, 1.0 + i / 10, score=i / 10) for uid in ("a", "b") for fn in ("f1", "f2") for i in range(4)]
+        out = _keep_top_n_scans_per_compound_file(pd.DataFrame(rows), 2)
+        assert out.groupby(["mz_rt_uid", "filename"]).size().tolist() == [2, 2, 2, 2]
+        assert set(out["scan_rt"].round(1)) == {1.2, 1.3}
+
+    def test_preserves_original_row_order(self):
+        df = pd.DataFrame([_scan("a", "f1", 1.0, 0.1), _scan("a", "f1", 1.1, 0.9), _scan("a", "f1", 1.2, 0.5)])
+        out = _keep_top_n_scans_per_compound_file(df, 2)
+        assert out["scan_rt"].tolist() == [1.1, 1.2]

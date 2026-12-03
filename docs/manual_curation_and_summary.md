@@ -56,7 +56,7 @@ OVERRIDE_PARAMS = {
     'gui_width':                    None,
     'gui_height':                   None,
     'gui_require_all_evaluated':    None,  # current value: False
-    'gui_top_n_hits':               None,  # current value: 10
+    'gui_max_ms2_markers':          None,  # current value: 500
     'gui_lcmsruns_colors':          None,  # current value: {'ISTD': 'blue', ...}
     'note_options_overrides':       None,
 }

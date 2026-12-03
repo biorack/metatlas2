@@ -3251,9 +3251,10 @@ def validate_override_parameters(override_parameters):
     if override_parameters.get("gui_require_all_evaluated") is not None:
         if not isinstance(override_parameters["gui_require_all_evaluated"], bool):
             raise ValueError("override_parameters['gui_require_all_evaluated'] must be a boolean or None")
-    if override_parameters.get("gui_top_n_hits") is not None:
-        if not isinstance(override_parameters["gui_top_n_hits"], int):
-            raise ValueError("override_parameters['gui_top_n_hits'] must be an integer or None")
+    if override_parameters.get("gui_max_ms2_markers") is not None:
+        v = override_parameters["gui_max_ms2_markers"]
+        if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+            raise ValueError("override_parameters['gui_max_ms2_markers'] must be a positive integer or None")
     if override_parameters.get("gui_width") is not None:
         if not isinstance(override_parameters["gui_width"], (int, float)):
             raise ValueError("override_parameters['gui_width'] must be a number or None")
