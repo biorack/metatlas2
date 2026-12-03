@@ -1,3 +1,4 @@
+import hashlib
 import json
 import math
 import os
@@ -38,6 +39,9 @@ _MAX_HOVER_PTS = 75
 # Static EIC span is snapped outward to this grid (minutes) so that small RT
 # nudges keep the same span and can be sent as a partial (Patch) update.
 _SPAN_GRID = 0.5
+# Height of the MS2 markers on the hidden [0, 1] overlay axis: the middle of
+# the 3% band kept below zero on the linear intensity axis.
+_MS2_MARKER_Y = 0.015
 
 
 @contextmanager
@@ -73,7 +77,7 @@ def build_dash_app(
     _gui_cfg = analysis_gui_obj.config.gui_config if analysis_gui_obj.config else {}
     _op = analysis_gui_obj.override_parameters or {}
     _resolved_cfg = {**_gui_cfg, **{k: v for k, v in _op.items() if v is not None}}
-    top_n_hits = _resolved_cfg.get("gui_top_n_hits", 20)
+    max_ms2_markers = int(_resolved_cfg.get("gui_max_ms2_markers", 500))
     lcmsruns_color_map = _resolved_cfg.get("gui_lcmsruns_colors", {})
     force_eval = _resolved_cfg.get("gui_require_all_evaluated", False)
     async_flush_errors: dict = {}
@@ -184,20 +188,35 @@ def build_dash_app(
         if "hits" in group.columns:
             group["hits"] = group["hits"].apply(_presort_hits)
             group["_best_hit_score"] = group["hits"].apply(_best_score)
+        else:
+            group["_best_hit_score"] = float("-inf")
+        if "frag_ints" in group.columns:
+            group["_frag_int_sum"] = group["frag_ints"].apply(
+                lambda v: float(np.nansum(np.asarray(v, dtype=np.float64))) if v is not None and len(v) else 0.0
+            )
+        else:
+            group["_frag_int_sum"] = 0.0
         ms2_by_compound[mz_rt_uid] = group
 
+    # EIC MS2 markers: one marker per distinct scan RT (rounded to
+    # _MS2_MARKER_RT_DECIMALS), keeping the best score among scans that share
+    # it.  Overlapping triangles are visually identical, so merging them
+    # costs nothing on screen and keeps the marker count down.  Stored
+    # RT-sorted so a window is a searchsorted slice.
+    _MS2_MARKER_RT_DECIMALS = 3
     ms2_markers_by_compound = {}
     for uid, group_df in ms2_by_compound.items():
-        markers = []
-        for r in group_df.itertuples(index=False):
-            rt = getattr(r, "scan_rt", None)
-            if rt is None or (isinstance(rt, float) and np.isnan(rt)):
-                continue
-            best_score = getattr(r, "_best_hit_score", float("-inf"))
-            markers.append((float(rt), best_score))
-        # Sort by score descending so [:100] slice always gives the top-100 by score
-        markers.sort(key=lambda x: x[1], reverse=True)
-        ms2_markers_by_compound[uid] = markers
+        rts = pd.to_numeric(group_df["scan_rt"], errors="coerce").to_numpy(dtype=np.float64)
+        scores = group_df["_best_hit_score"].to_numpy(dtype=np.float64)
+        ok = np.isfinite(rts)
+        if not ok.any():
+            continue
+        merged = (
+            pd.DataFrame({"rt": np.round(rts[ok], _MS2_MARKER_RT_DECIMALS), "score": scores[ok]})
+            .groupby("rt", sort=True)["score"].max()
+        )
+        ms2_markers_by_compound[uid] = (merged.index.to_numpy(dtype=np.float64), merged.to_numpy(dtype=np.float64))
+    _ms2_marker_cap_warned: set = set()
 
     def _compound_row(idx):
         return manual_curation_df.iloc[idx]
@@ -739,8 +758,9 @@ def build_dash_app(
             return np.asarray(out, dtype=np.float64)
 
     def _get_ms2_scans(row, rt_min=None, rt_max=None):
-        """Return a DataFrame of the top N MS2 scans across all collision energies,
-        sorted by best hit score descending then scan_rt ascending.
+        """Return every MS2 scan in the RT window across all collision energies,
+        sorted by best hit score descending, then summed fragment intensity
+        descending (orders scans without hits), then scan_rt ascending.
 
         Hits lists are pre-sorted at startup and each scan's best score is cached
         in ``_best_hit_score``.  Results are memoized per (compound, RT window);
@@ -758,10 +778,12 @@ def build_dash_app(
 
         if ms2_sub.empty:
             result = pd.DataFrame()
-        elif "_best_hit_score" in ms2_sub.columns:
-            result = ms2_sub.sort_values(["_best_hit_score", "scan_rt"], ascending=[False, True]).head(top_n_hits)
         else:
-            result = ms2_sub.sort_values("scan_rt").head(top_n_hits)
+            result = ms2_sub.sort_values(
+                ["_best_hit_score", "_frag_int_sum", "scan_rt"],
+                ascending=[False, False, True],
+                kind="mergesort",
+            )
 
         return _lru_put(_ms2_scans_cache, key, result, maxsize=256)
 
@@ -1247,22 +1269,42 @@ def build_dash_app(
         if pd.notnull(row.get("suggested_rt_max")):
             line_traces.append(_vline(float(row["suggested_rt_max"]), "orange", dash="dash"))
 
-        # MS2 scan RT markers: top-100 by score within the expanded window
-        all_markers = ms2_markers_by_compound.get(row["mz_rt_uid"], [])
-        marker_x = [rt for rt, _ in all_markers if exp_lo <= rt <= exp_hi][:100]
-        marker_trace = {
-            "type": "scatter", "x": marker_x, "y": [-band / 2] * len(marker_x), "mode": "markers",
-            "marker": {"color": "black", "size": 10, "symbol": "triangle-up"},
-            "cliponaxis": False, "showlegend": False, "hoverinfo": "skip",
-        }
-
         shapes = [
             {"type": "line", "x0": rt_min, "x1": rt_min, "y0": 0, "y1": 1, "xref": "x", "yref": "paper",
              "opacity": 0.75, "line": {"color": "green", "width": 9}, "name": "RT min", "editable": True},
             {"type": "line", "x0": rt_max, "x1": rt_max, "y0": 0, "y1": 1, "xref": "x", "yref": "paper",
              "opacity": 0.75, "line": {"color": "green", "width": 9, "dash": "dash"}, "name": "RT max", "editable": True},
         ]
-        return {"iso": iso_traces, "lines": line_traces, "marker": marker_trace, "shapes": shapes, "y_range": y_range}
+        return {"iso": iso_traces, "lines": line_traces, "shapes": shapes, "y_range": y_range}
+
+    def _ms2_marker_trace(mz_rt_uid, span):
+        """EIC MS2 scan markers for every distinct scan RT within *span*.
+
+        Depends only on (compound, span), so it is built on full redraws and
+        never re-sent by the RT-bound patch.  Markers sit on the hidden
+        overlay axis ``y2`` (fixed [0, 1]) so their position is independent of
+        intensity scaling and they also render on a log-scale y-axis.  When
+        more than ``gui_max_ms2_markers`` distinct RTs fall in the span, the
+        best-scoring ones are kept and a warning is logged once per compound.
+        """
+        rts, scores = ms2_markers_by_compound.get(mz_rt_uid, (np.empty(0), np.empty(0)))
+        lo = np.searchsorted(rts, span[0], side="left")
+        hi = np.searchsorted(rts, span[1], side="right")
+        x, sc = rts[lo:hi], scores[lo:hi]
+        if len(x) > max_ms2_markers:
+            if mz_rt_uid not in _ms2_marker_cap_warned:
+                _ms2_marker_cap_warned.add(mz_rt_uid)
+                logger.warning(
+                    f"MS2 markers for {mz_rt_uid}: showing the {max_ms2_markers} best-scoring of "
+                    f"{len(x)} distinct scan RTs in the plotted span (raise gui_max_ms2_markers to show all)."
+                )
+            keep = np.sort(np.argsort(-sc, kind="stable")[:max_ms2_markers])
+            x = x[keep]
+        return {
+            "type": "scatter", "x": x.tolist(), "y": [_MS2_MARKER_Y] * len(x), "yaxis": "y2",
+            "mode": "markers", "marker": {"color": "black", "size": 10, "symbol": "triangle-up"},
+            "cliponaxis": False, "showlegend": False, "hoverinfo": "skip",
+        }
 
     def _ms1_static_count(row, state):
         """Number of traces between the isomer boxes and the vertical lines."""
@@ -1327,7 +1369,7 @@ def build_dash_app(
             data.append(max_eic)
         data.extend(static)
         data.extend(rt_layer["lines"])
-        data.append(rt_layer["marker"])
+        data.append(_ms2_marker_trace(mz_rt_uid, span))
 
         title_text = (
             f"<span style='font-size:1.15em'><b>[{state['compound_idx'] + 1}] {row['label']}</b>"
@@ -1369,6 +1411,8 @@ def build_dash_app(
                 "autorange": False,
                 "title": {"text": "Intensity"},
             },
+            # Hidden overlay axis for the MS2 markers (see _ms2_marker_trace).
+            "yaxis2": {"overlaying": "y", "range": [0, 1], "fixedrange": True, "visible": False},
             "shapes": rt_layer["shapes"],
             "annotations": _isomer_annotations(resolved_isomers),
         }
@@ -1388,7 +1432,6 @@ def build_dash_app(
             patch["data"][i] = t
         for j, t in enumerate(rt_layer["lines"]):
             patch["data"][base + j] = t
-        patch["data"][base + len(rt_layer["lines"])] = rt_layer["marker"]
         patch["layout"]["shapes"] = rt_layer["shapes"]
         patch["layout"]["yaxis"]["range"] = rt_layer["y_range"]
         return patch
@@ -2167,13 +2210,15 @@ def build_dash_app(
         row = _compound_row(state["compound_idx"])
         scans = _get_ms2_scans(row, state["rt_min"], state["rt_max"])
 
-        # Fingerprint of the scans in the window: a new top-N scan entering the
-        # RT window changes this and forces a full MS2 redraw.
-        scan_rt_fp = sorted(
-            round(float(rt), 4)
-            for rt in scans["scan_rt"]
-            if not (isinstance(rt, float) and np.isnan(rt))
-        ) if not scans.empty and "scan_rt" in scans.columns else []
+        # Fingerprint of the scans in the window: a scan entering or leaving the
+        # RT window changes this and forces a full MS2 redraw.  Hashed so the
+        # render key stays small however many scans the window holds.
+        if not scans.empty and "scan_rt" in scans.columns:
+            fp_rts = np.round(pd.to_numeric(scans["scan_rt"], errors="coerce").to_numpy(dtype=np.float64), 4)
+            fp_rts = np.sort(fp_rts[np.isfinite(fp_rts)])
+            scan_rt_fp = f"{len(fp_rts)}:" + hashlib.blake2b(fp_rts.tobytes(), digest_size=8).hexdigest()
+        else:
+            scan_rt_fp = ""
 
         ms2_render_key = {
             "compound_idx": state.get("compound_idx"),

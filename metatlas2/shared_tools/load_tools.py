@@ -389,7 +389,10 @@ def _validate_gui_params(raw: dict[str, Any]) -> dict[str, Any]:
     """Validate and coerce the GUI config block."""
     params = dict(raw) if raw else {}
     params['gui_require_all_evaluated'] = bool(params.get('gui_require_all_evaluated', True))
-    params['gui_top_n_hits'] = int(params.get('gui_top_n_hits', 10))
+    max_markers = params.get('gui_max_ms2_markers', 500)
+    if isinstance(max_markers, bool) or not isinstance(max_markers, int) or max_markers < 1:
+        raise ValueError(f"GUI: gui_max_ms2_markers must be a positive integer, got {max_markers!r}")
+    params['gui_max_ms2_markers'] = max_markers
     gui_colors = params.get('gui_lcmsruns_colors')
     params['gui_lcmsruns_colors'] = dict(gui_colors) if gui_colors else {}
     params['note_options_overrides'] = _validate_note_options_overrides(
@@ -433,7 +436,17 @@ def _validate_targeted_analysis_params(params: dict[str, Any], location: str) ->
     params['ms2_min_matching_frags'] = int(params.get('ms2_min_matching_frags', 1))
     params['ms2_mz_tolerance_ppm'] = float(params.get('ms2_mz_tolerance_ppm', 20.0))
     params['ms2_frag_mz_tolerance'] = float(params.get('ms2_frag_mz_tolerance', 0.05))
-    params['keep_top_scan_per_compound_file'] = bool(params.get('keep_top_scan_per_compound_file', True))
+    if 'keep_top_scan_per_compound_file' in params:
+        raise ValueError(
+            f"{location}: keep_top_scan_per_compound_file was replaced by "
+            "ms2_top_n_scans_per_compound_file (positive integer, or null to keep all scans)"
+        )
+    top_n_scans = params.get('ms2_top_n_scans_per_compound_file', None)
+    if top_n_scans is not None and (isinstance(top_n_scans, bool) or not isinstance(top_n_scans, int) or top_n_scans < 1):
+        raise ValueError(
+            f"{location}: ms2_top_n_scans_per_compound_file must be a positive integer or null, got {top_n_scans!r}"
+        )
+    params['ms2_top_n_scans_per_compound_file'] = top_n_scans
     params['create_curation_notebooks'] = bool(params.get('create_curation_notebooks', True))
     params['upload_to_gdrive'] = bool(params.get('upload_to_gdrive', True))
     params['skip_outputs'] = params.get('skip_outputs', None)
