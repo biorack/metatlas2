@@ -225,7 +225,7 @@ def _write_analysis_yaml(path: Path) -> Path:
           gdrive_subfolder:
         GUI:
           gui_require_all_evaluated: false
-          gui_top_n_hits: 10
+          gui_max_ms2_markers: 500
           gui_lcmsruns_colors: {}
           note_options_overrides: {}
         RT_ALIGNMENT:
