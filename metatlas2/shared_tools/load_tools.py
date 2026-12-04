@@ -39,7 +39,7 @@ DEFAULT_INCLUDE_LCMSRUNS_ANALYSES = [
     'exctrl',
     'txctrl',
     'refstd',
-    'injblk',
+    'injbl',
     'qc',
     'qc-c18qu'
     ]
@@ -404,20 +404,41 @@ def _validate_gui_params(raw: dict[str, Any]) -> dict[str, Any]:
     return params
 
 
+def _resolve_exclude_lcmsruns(excl: Any, location: str) -> dict[str, list[str]]:
+    """Resolve the per-step ``exclude_lcmsruns`` setting of a targeted analysis.
+
+    Every step starts from :data:`DEFAULT_EXCLUDE_LCMSRUNS` (``data_extraction``
+    defaults to no exclusions).  A step left blank (``null``) or omitted keeps its
+    default; a step given a list uses exactly that list (``[]`` excludes nothing).
+    A plain list (legacy form) sets ``data_extraction`` only.
+    """
+    resolved = {'data_extraction': []}
+    resolved.update({step: list(runs) for step, runs in DEFAULT_EXCLUDE_LCMSRUNS.items()})
+    if excl is None:
+        return resolved
+    if isinstance(excl, list):
+        excl = {'data_extraction': excl}
+    if not isinstance(excl, dict):
+        raise ValueError(f"{location}: exclude_lcmsruns must be a dict or list")
+    unknown = set(excl) - set(resolved)
+    if unknown:
+        raise ValueError(
+            f"{location}: unknown exclude_lcmsruns step(s) {sorted(unknown)}. "
+            f"Valid steps: {sorted(resolved)}"
+        )
+    for step, runs in excl.items():
+        if runs is None:
+            continue
+        resolved[step] = [runs] if isinstance(runs, str) else list(runs)
+    return resolved
+
+
 def _validate_targeted_analysis_params(params: dict[str, Any], location: str) -> dict[str, Any]:
     """Validate and coerce a single PARAMS block from TARGETED_ANALYSES.
     """
     params['include_lcmsruns'] = list(params['include_lcmsruns']) if params.get('include_lcmsruns') else DEFAULT_INCLUDE_LCMSRUNS_ANALYSES
-    excl = params.get('exclude_lcmsruns')
+    params['exclude_lcmsruns'] = _resolve_exclude_lcmsruns(params.get('exclude_lcmsruns'), location)
     eet = params.get('extract_extra_time')
-    if excl is None:
-        params['exclude_lcmsruns'] = {step: list(runs) for step, runs in DEFAULT_EXCLUDE_LCMSRUNS.items()}
-    elif isinstance(excl, dict):
-        params['exclude_lcmsruns'] = {step: list(runs) if runs else [] for step, runs in excl.items()}
-    elif isinstance(excl, list):
-        params['exclude_lcmsruns'] = {'data_extraction': list(excl)}
-    else:
-        raise ValueError(f"{location}: exclude_lcmsruns must be a dict or list")
     params['apply_alignment'] = bool(params.get('apply_alignment', True))
     params['remove_unided_compounds'] = bool(params.get('remove_unided_compounds', True))
     params['remove_flagged_compounds'] = bool(params.get('remove_flagged_compounds', True))

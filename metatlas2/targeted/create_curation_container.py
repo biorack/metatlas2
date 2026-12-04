@@ -14,7 +14,7 @@ from scipy.signal._peak_finding_utils import PeakPropertyWarning
 
 import metatlas2.shared_tools.database_interact as dbi
 import metatlas2.shared_tools.logging_config as lcf
-from metatlas2.shared_tools.utils import should_disable_tqdm
+from metatlas2.shared_tools.utils import should_disable_tqdm, measured_rt_mz
 logger = lcf.get_logger('curation_creator')
 
 def create_manual_curation_obj(auto_id_obj) -> None:
@@ -45,7 +45,9 @@ def create_manual_curation_obj(auto_id_obj) -> None:
 
     logger.info(f"Creating curation container from identified compounds starting from {len(atlas_df)} atlas compounds...")
     curation_records = []    
-    ms1_groups = ms1_df.groupby("mz_rt_uid")
+    # Curation values are computed from the runs the GUI uses (exclude_lcmsruns["gui"]).
+    # The full ms1_df is left untouched for saving to the database.
+    ms1_groups = dbi.exclude_runs_for_step(ms1_df, auto_id_obj.ta.params, "gui").groupby("mz_rt_uid")
     for uid, atlas_row in tqdm(atlas_df.set_index("mz_rt_uid").iterrows(), total=len(atlas_df), desc="Building curation container", disable=should_disable_tqdm()):
         curation_entry = {
             'mz_rt_uid': uid,
@@ -121,9 +123,16 @@ def create_manual_curation_obj(auto_id_obj) -> None:
 def analyze_ms1(atlas_row, compound_ms1_df, stage="manual_curation_creator", apply_bounds_cutoff=None) -> dict:
     """Compute MS1 summary statistics for a single compound across all sample files.
 
-    Aggregates per-file extracted-ion chromatogram (EIC) data to derive observed
-    retention-time and m/z values, errors relative to the atlas, and (in the
-    ``"manual_curation_creator"`` stage) an RT-bounds suggestion.
+    The measured ``rt_peak`` and ``mz`` are always
+    :func:`metatlas2.shared_tools.utils.measured_rt_mz` over the active RT window:
+    the mean of the per-run peak RT / intensity-weighted m/z centroid over the 3 runs
+    with the highest peak heights.  Callers drop excluded runs before calling.
+
+    In the ``"manual_curation_creator"`` stage the ``in_feature`` window from
+    extraction is used first (to re-centre the bounds); once the final
+    ``rt_min``/``rt_max`` are settled (re-centred or suggested), ``rt_peak``, ``mz``
+    and their errors are recomputed over exactly those bounds.  ``suggested_rt_peak``
+    is the measured RT within the suggested bounds.
 
     Args:
         atlas_row: A mapping (e.g. a :class:`pandas.Series` row) containing atlas
@@ -133,7 +142,7 @@ def analyze_ms1(atlas_row, compound_ms1_df, stage="manual_curation_creator", app
             ``spec_mzs``, and ``in_feature``.
         stage: Processing stage selector.  ``"manual_curation_creator"`` (default)
             computes EIC traces and RT suggestions; ``"post_curation_summary"``
-            returns only error metrics.
+            returns only the measured values and errors for the ``in_feature`` window.
         apply_bounds_cutoff: Optional confidence threshold (0-1).  When the
             RT-suggestion confidence exceeds this value the suggested bounds are
             written into the result as the active ``rt_min``/``rt_max``.
@@ -146,139 +155,126 @@ def analyze_ms1(atlas_row, compound_ms1_df, stage="manual_curation_creator", app
     if compound_ms1_df.empty:
         return {}
 
-    # Setup variables
     atlas_mz = atlas_row.get('mz', 0.0)
     atlas_rt_peak = atlas_row.get('rt_peak', 0.0)
     atlas_rt_min = atlas_row.get('rt_min', 0.0)
     atlas_rt_max = atlas_row.get('rt_max', 0.0)
 
-    in_feature_mz, in_feature_int, in_feature_rt = [], [], []
-    per_file_peak_rts = []
-    raw_rt_arrays: list[np.ndarray] = []
-    raw_int_arrays: list[np.ndarray] = []
+    def _errors(rt, mz):
+        rt_err = rt - atlas_rt_peak
+        mz_err = (mz - atlas_mz) / atlas_mz * 1e6 if atlas_mz else 0.0
+        return rt_err, mz_err
+
+    raw_rts: list[np.ndarray] = []
+    raw_ints: list[np.ndarray] = []
+    raw_mzs: list[np.ndarray] = []
+    win_rts: list[np.ndarray] = []
+    win_ints: list[np.ndarray] = []
+    win_mzs: list[np.ndarray] = []
 
     # Each row is one file for this compound, with lists in columns
     for _, row in compound_ms1_df.iterrows():
-        rt_list = row.get('spec_rts', [])
-        intensity_list = row.get('spec_ints', [])
-        mz_list = row.get('spec_mzs', [])
-        in_feature_mask = row.get('in_feature', [True]*len(rt_list))
-        rt_arr = np.asarray(rt_list)
-        int_arr = np.asarray(intensity_list)
-        mz_arr = np.asarray(mz_list)
-        mask = np.asarray(in_feature_mask, dtype=bool)
+        rt_arr = np.asarray(row.get('spec_rts', []), dtype=np.float64)
+        int_arr = np.asarray(row.get('spec_ints', []), dtype=np.float64)
+        mz_arr = np.asarray(row.get('spec_mzs', []), dtype=np.float64)
+        if rt_arr.size == 0 or int_arr.size != rt_arr.size:
+            continue
+        if mz_arr.size != rt_arr.size:
+            mz_arr = np.full(rt_arr.size, np.nan)
+        mask = np.asarray(row.get('in_feature', [True] * rt_arr.size), dtype=bool)
+        if mask.size != rt_arr.size:
+            continue
+        raw_rts.append(rt_arr)
+        raw_ints.append(int_arr)
+        raw_mzs.append(mz_arr)
+        win_rts.append(rt_arr[mask])
+        win_ints.append(int_arr[mask])
+        win_mzs.append(mz_arr[mask])
 
-        # Collect raw arrays for EIC calculation (stage-gated)
-        if stage == "manual_curation_creator":
-            if len(rt_arr) > 0 and len(int_arr) == len(rt_arr):
-                raw_rt_arrays.append(rt_arr)
-                raw_int_arrays.append(int_arr)
-
-        # Store for in_feature calculations
-        if np.any(mask):
-            in_feature_ints = int_arr[mask]
-            in_feature_rts = rt_arr[mask]
-            in_feature_mzs = mz_arr[mask]
-            in_feature_mz.extend(in_feature_mzs.tolist())
-            in_feature_int.extend(in_feature_ints.tolist())
-            in_feature_rt.extend(in_feature_rts.tolist())
-            if in_feature_ints.sum() > 0:
-                idx = np.argmax(in_feature_ints)
-                per_file_peak_rts.append(float(in_feature_rts[idx]))
-
-    if stage == "manual_curation_creator":
-        if not raw_rt_arrays or not in_feature_rt:
-            return {}
-
-    if not in_feature_rt or not in_feature_int:
+    if not raw_rts:
         return {}
 
-    if stage == "manual_curation_creator":
-        all_rts = np.unique(np.concatenate(raw_rt_arrays))
-        max_eic_intensity = np.zeros(len(all_rts), dtype=np.float64)
-        eic_sum = np.zeros(len(all_rts), dtype=np.float64)
-        n_files_eic = len(raw_rt_arrays)
-        for r, i in zip(raw_rt_arrays, raw_int_arrays):
-            interp = np.interp(all_rts, r, i, left=0.0, right=0.0)
-            np.maximum(max_eic_intensity, interp, out=max_eic_intensity)
-            eic_sum += interp
-        avg_eic_intensity = eic_sum / max(n_files_eic, 1)
-        del raw_rt_arrays, raw_int_arrays, eic_sum  # release before continuing
+    # Measured RT / m/z over the in_feature window
+    win_rt_peak, win_mz = measured_rt_mz(win_rts, win_ints, win_mzs)
+    if np.isnan(win_rt_peak):
+        return {}
+    rt_err, mz_err = _errors(win_rt_peak, win_mz)
 
-    win_rt_peak = float(np.mean(per_file_peak_rts)) if per_file_peak_rts else float(in_feature_rt[np.argmax(in_feature_int)])
-    win_mz_mean = float(np.mean(in_feature_mz))
-    rt_err = win_rt_peak - atlas_rt_peak
-    mz_err = (win_mz_mean - atlas_mz) / atlas_mz * 1e6 if atlas_mz else 0.0
-
-    if stage == "manual_curation_creator":
-        avg_trace_data = None
-        if all_rts.size > 0:
-            avg_trace_data = {
-                'rt': all_rts,
-                'i': avg_eic_intensity,
-            }
-
-        suggestion = _suggest_rt_bounds_from_ms1(
-            avg_trace_data, atlas_rt_peak, atlas_rt_min, atlas_rt_max
-        ) if avg_trace_data else None
-
-    # Assemble result
-    res = {}
-    if stage == "manual_curation_creator":
-        res.update({
-            'mz': win_mz_mean,
+    if stage == "post_curation_summary":
+        return {
+            'mz': win_mz,
             'rt_peak': win_rt_peak,
             'mz_error': mz_err,
             'rt_error': rt_err,
-            'max_eic_rt': all_rts.tolist(),
-            'max_eic_intensity': max_eic_intensity.tolist(),
-        })
-    elif stage == "post_curation_summary":
+        }
+
+    # --- manual_curation_creator ---
+    all_rts = np.unique(np.concatenate(raw_rts))
+    max_eic_intensity = np.zeros(len(all_rts), dtype=np.float64)
+    eic_sum = np.zeros(len(all_rts), dtype=np.float64)
+    for r, i in zip(raw_rts, raw_ints):
+        interp = np.interp(all_rts, r, i, left=0.0, right=0.0)
+        np.maximum(max_eic_intensity, interp, out=max_eic_intensity)
+        eic_sum += interp
+    avg_eic_intensity = eic_sum / len(raw_rts)
+    del eic_sum
+
+    suggestion = _suggest_rt_bounds_from_ms1(
+        {'rt': all_rts, 'i': avg_eic_intensity}, atlas_rt_peak, atlas_rt_min, atlas_rt_max
+    ) if all_rts.size > 0 else None
+
+    # Re-centre the atlas-width window on the measured in_feature RT
+    rt_min = max(0.0, win_rt_peak - (atlas_rt_peak - atlas_rt_min))
+    rt_max = win_rt_peak + (atlas_rt_max - atlas_rt_peak)
+
+    res = {
+        'max_eic_rt': all_rts.tolist(),
+        'max_eic_intensity': max_eic_intensity.tolist(),
+        'rt_min': rt_min,
+        'rt_max': rt_max,
+        'initial_rt_min': rt_min,
+        'initial_rt_max': rt_max,
+    }
+
+    if suggestion:
         res.update({
-            'mz': win_mz_mean,
-            'rt_peak': win_rt_peak,
-            'mz_error': mz_err,
-            'rt_error': rt_err,
+            'suggested_rt_min': suggestion['rt_min'],
+            'suggested_rt_max': suggestion['rt_max'],
+            'suggested_rt_peak': measured_rt_mz(
+                raw_rts, raw_ints, raw_mzs, suggestion['rt_min'], suggestion['rt_max']
+            )[0],
+            'rt_suggestion_confidence': suggestion['confidence'],
+        })
+        if apply_bounds_cutoff is not None and suggestion['confidence'] > apply_bounds_cutoff:
+            res.update({
+                'rt_min': suggestion['rt_min'],
+                'rt_max': suggestion['rt_max'],
+                'initial_rt_min': suggestion['rt_min'],
+                'initial_rt_max': suggestion['rt_max'],
+            })
+    else:
+        res.update({
+            'suggested_rt_min': atlas_rt_min,
+            'suggested_rt_max': atlas_rt_max,
+            'suggested_rt_peak': measured_rt_mz(
+                raw_rts, raw_ints, raw_mzs, atlas_rt_min, atlas_rt_max
+            )[0],
+            'rt_suggestion_confidence': 0.0,
+            'initial_rt_min': atlas_rt_min,
+            'initial_rt_max': atlas_rt_max,
         })
 
-    # Always set rt_min and rt_max based on atlas bounds and rt_peak
-    if stage == "manual_curation_creator":
-        atlas_rt_peak = atlas_row.get('rt_peak', 0.0)
-        atlas_rt_min = atlas_row.get('rt_min', 0.0)
-        atlas_rt_max = atlas_row.get('rt_max', 0.0)
-        rt_peak = win_rt_peak
-        rt_min = max(0.0, rt_peak - (atlas_rt_peak - atlas_rt_min))
-        rt_max = rt_peak + (atlas_rt_max - atlas_rt_peak)
-        res['rt_min'] = rt_min
-        res['rt_max'] = rt_max
-        res['initial_rt_min'] = rt_min
-        res['initial_rt_max'] = rt_max
-
-    if stage == "manual_curation_creator":
-        if suggestion:
-            res.update({
-                'suggested_rt_min': suggestion['rt_min'],
-                'suggested_rt_max': suggestion['rt_max'],
-                'suggested_rt_peak': suggestion['rt_peak'],
-                'rt_suggestion_confidence': suggestion['confidence'],
-            })
-            if apply_bounds_cutoff is not None and suggestion['confidence'] > apply_bounds_cutoff:
-                res.update({
-                    'rt_min': suggestion['rt_min'],
-                    'rt_max': suggestion['rt_max'],
-                    'rt_peak': win_rt_peak,
-                    'initial_rt_min': suggestion['rt_min'],
-                    'initial_rt_max': suggestion['rt_max']
-                })
-        else:
-            res.update({
-                'suggested_rt_min': atlas_rt_min, 
-                'suggested_rt_max': atlas_rt_max,
-                'suggested_rt_peak': atlas_rt_peak, 
-                'rt_suggestion_confidence': 0.0,
-                'initial_rt_min': atlas_rt_min,
-                'initial_rt_max': atlas_rt_max
-            })
+    # Final measured RT / m/z over exactly the active [rt_min, rt_max] bounds
+    final_rt, final_mz = measured_rt_mz(raw_rts, raw_ints, raw_mzs, res['rt_min'], res['rt_max'])
+    if np.isnan(final_rt):
+        final_rt, final_mz = win_rt_peak, win_mz
+    final_rt_err, final_mz_err = _errors(final_rt, final_mz)
+    res.update({
+        'rt_peak': final_rt,
+        'mz': final_mz,
+        'rt_error': final_rt_err,
+        'mz_error': final_mz_err,
+    })
 
     return res
 

@@ -9,6 +9,7 @@ import re
 import os
 import json
 import copy
+import functools
 import math
 import shutil
 import time
@@ -22,7 +23,7 @@ import metatlas2.shared_tools.file_and_project_format as fpf
 import metatlas2.shared_tools.lcmsruns_tools as lrt
 import metatlas2.shared_tools.load_tools as ldt
 import metatlas2.shared_tools.logging_config as lcf
-from metatlas2.shared_tools.utils import should_disable_tqdm, as_list, get_provenance
+from metatlas2.shared_tools.utils import should_disable_tqdm, as_list, get_provenance, measured_rt_mz, ms1_run_metrics, top3_mean
 logger = lcf.get_logger('database_interact')
 
 @contextmanager
@@ -3748,65 +3749,165 @@ def load_and_filter_for_summary(summary_obj, update_raw_in_feature=False):
     _build_ms1_full_range_df(summary_obj)
     _filter_to_infeature_data(summary_obj)
     _build_per_file_metrics_df(summary_obj)
-    _build_best_ms1_metrics_df(summary_obj)
-    _merge_best_ms1_metrics_with_curation_df(summary_obj)
+    # Base curation_df carries the id_sheet measured values (used by the ID sheet,
+    # the parquet compound tables and the curated atlas).
+    summary_obj.best_ms1_metrics_df = _build_best_ms1_metrics_df(
+        per_file_metrics_for_step(summary_obj, "id_sheet"),
+        summary_obj.experimental_data.curation_df,
+    )
+    summary_obj.experimental_data.curation_df = _merge_best_ms1_metrics_with_curation_df(
+        summary_obj.experimental_data.curation_df, summary_obj.best_ms1_metrics_df,
+    )
     return
 
-def _merge_best_ms1_metrics_with_curation_df(summary_obj: "AnalysisSummary") -> None:
-    """Return curation rows with best-MS1 cache columns merged in.
+
+# ---------------------------------------------------------------------------
+# Per-step run exclusion (exclude_lcmsruns)
+# ---------------------------------------------------------------------------
+
+@functools.lru_cache(maxsize=None)
+def _file_type_from_filename(filename: str) -> str:
+    """Return the LCMS run category (e.g. ``"injbl"``, ``"refstd"``) for a filename, or ``""``."""
+    try:
+        fields = fpf.parse_file_name(str(filename).replace("\\", "/").rsplit("/", 1)[-1])
+        return lrt._classify_file_type(fields, fields.get("owner", ""))
+    except Exception:
+        return ""
+
+
+def excluded_file_types(params: dict | None, step: str) -> set[str]:
+    """Return the lower-cased run categories excluded for *step* (a key of ``exclude_lcmsruns``)."""
+    excl_cfg = (params or {}).get("exclude_lcmsruns") or {}
+    if not isinstance(excl_cfg, dict):
+        return set()
+    return {str(t).lower() for t in (excl_cfg.get(step) or [])}
+
+
+def exclude_runs_for_step(df: pd.DataFrame | None, params: dict | None, step: str) -> pd.DataFrame | None:
+    """Return *df* without rows whose ``filename`` is a run category excluded for *step*.
+
+    *step* is a key of the ``exclude_lcmsruns`` analysis parameter (``gui``,
+    ``id_sheet``, ``chromatograms``, ``id_plots``, ``data_sheets``).  A missing or
+    empty entry excludes nothing.  *df* is not modified.
     """
-    curation_df = summary_obj.experimental_data.curation_df
+    if df is None or df.empty or "filename" not in df.columns:
+        return df
+    excluded = excluded_file_types(params, step)
+    if not excluded:
+        return df
+    if "file_type" in df.columns:
+        file_types = df["file_type"].astype(str)
+    else:
+        file_types = df["filename"].astype(str).map(_file_type_from_filename)
+    keep = ~file_types.str.lower().isin(excluded)
+    n_dropped = df.loc[~keep, "filename"].nunique()
+    if n_dropped:
+        logger.info(f"{step}: excluding {n_dropped} run(s) of type {sorted(excluded)}.")
+    return df[keep]
+
+
+def _params(obj) -> dict:
+    return getattr(getattr(obj, "ta", None), "params", None) or {}
+
+
+def per_file_metrics_for_step(summary_obj: "AnalysisSummary", step: str) -> pd.DataFrame:
+    """Return ``per_file_metrics_df`` without the runs excluded for *step*."""
+    return exclude_runs_for_step(summary_obj.per_file_metrics_df, _params(summary_obj), step)
+
+
+def summary_for_step(summary_obj: "AnalysisSummary", step: str) -> "AnalysisSummary":
+    """Return a shallow copy of *summary_obj* restricted to the runs of one output step.
+
+    MS1/MS2 data and ``per_file_metrics_df`` drop the runs excluded by
+    ``exclude_lcmsruns[step]``, and the measured values in ``curation_df``
+    (``rt_peak``, ``mz``, errors, ``top3_*``, ``best_ms1_*``) are recomputed from the
+    remaining runs.  *summary_obj* itself is not modified.
+    """
+    if not excluded_file_types(_params(summary_obj), step):
+        return summary_obj
+    params = _params(summary_obj)
+    view = copy.copy(summary_obj)
+    exp = copy.copy(summary_obj.experimental_data)
+    exp.ms1_df = exclude_runs_for_step(exp.ms1_df, params, step)
+    exp.ms1_df_full_range = exclude_runs_for_step(exp.ms1_df_full_range, params, step)
+    exp.ms2_df = exclude_runs_for_step(exp.ms2_df, params, step)
+    view.experimental_data = exp
+    view.per_file_metrics_df = per_file_metrics_for_step(summary_obj, step)
+
+    base_cols = [c for c in exp.curation_df.columns
+                 if c not in (summary_obj.best_ms1_metrics_df.columns
+                              if summary_obj.best_ms1_metrics_df is not None else [])
+                 or c == "mz_rt_uid"]
+    view.best_ms1_metrics_df = _build_best_ms1_metrics_df(view.per_file_metrics_df, exp.curation_df)
+    exp.curation_df = _merge_best_ms1_metrics_with_curation_df(
+        exp.curation_df[base_cols], view.best_ms1_metrics_df
+    )
+    return view
+
+
+# ---------------------------------------------------------------------------
+# Measured values (summary)
+# ---------------------------------------------------------------------------
+
+def _merge_best_ms1_metrics_with_curation_df(curation_df: pd.DataFrame, best_ms1_df: pd.DataFrame) -> pd.DataFrame:
+    """Return *curation_df* with best-MS1 columns merged in and measured values updated.
+
+    ``rt_peak``/``mz`` (and ``rt_error``/``mz_error``) are set to
+    ``top3_rt_peak_avg``/``top3_mz_centroid_avg``; see :func:`measured_rt_mz`.
+    """
     if curation_df is None or curation_df.empty:
         return curation_df
-    curation_df = sanitize_curation_df(curation_df)
-    merged = curation_df.copy()
-
-    best_ms1_df = summary_obj.best_ms1_metrics_df
+    merged = sanitize_curation_df(curation_df)
     if best_ms1_df is None or best_ms1_df.empty:
         return merged
 
-    merged = merged.merge(
-        best_ms1_df,
-        on="mz_rt_uid",
-        how="left",
-    )
-    merged = sanitize_curation_df(merged)
+    merged = merged.merge(best_ms1_df, on="mz_rt_uid", how="left")
+    # DuckDB REAL columns load as float32; upcast so float64 measured values assign cleanly.
+    for col in ("rt_peak", "rt_error", "mz", "mz_error"):
+        if col in merged.columns:
+            merged[col] = pd.to_numeric(merged[col], errors="coerce").astype("float64")
 
-    summary_obj.experimental_data.curation_df = merged
+    rt = pd.to_numeric(merged["top3_rt_peak_avg"], errors="coerce")
+    has_rt = rt.notna()
+    merged.loc[has_rt, "rt_peak"] = rt[has_rt]
+    if "atlas_rt_peak" in merged.columns:
+        merged.loc[has_rt, "rt_error"] = (
+            rt[has_rt] - pd.to_numeric(merged.loc[has_rt, "atlas_rt_peak"], errors="coerce")
+        )
+    mz = pd.to_numeric(merged["top3_mz_centroid_avg"], errors="coerce")
+    has_mz = mz.notna()
+    merged.loc[has_mz, "mz"] = mz[has_mz]
+    if "atlas_mz" in merged.columns:
+        atlas_mz = pd.to_numeric(merged.loc[has_mz, "atlas_mz"], errors="coerce")
+        merged.loc[has_mz, "mz_error"] = np.where(
+            atlas_mz != 0, (mz[has_mz] - atlas_mz) / atlas_mz * 1e6, 0.0
+        )
+    return sanitize_curation_df(merged)
 
-    return
 
-
-def _build_best_ms1_metrics_df(summary_obj: "AnalysisSummary") -> pd.DataFrame:
+def _build_best_ms1_metrics_df(per_file_df: pd.DataFrame | None, curation_df: pd.DataFrame | None) -> pd.DataFrame:
     """
-    Return an independent dataframe of best-MS1 metrics keyed by mz_rt_uid.
+    Return a dataframe of best-MS1 metrics keyed by mz_rt_uid from *per_file_df*.
+
+    Callers pass ``per_file_metrics_df`` already restricted to the runs of one step.
 
     Per-compound aggregates:
-      - best_ms1_*           : metrics from the single file with the highest peak_height
-      - top3_mz_centroid_avg : mean mz_centroid across the top-3 files by peak_height
-                               (or all files when ≤ 3 files have data); used as mz_measured
-    rt_measured uses curation_df.rt_peak directly (mean of per-file peak RTs computed
-    by analyze_ms1(), i.e. the mean of each file's highest-intensity in-window RT point).
+      - best_ms1_*           : metrics from the single run with the highest peak_height
+      - top3_mz_centroid_avg : mz_measured, see :func:`measured_rt_mz`
+      - top3_rt_peak_avg     : rt_measured, see :func:`measured_rt_mz`
     """
-    logger.info("Building best MS1 metrics dataframe...")
-    curation_df = summary_obj.experimental_data.curation_df
-    per_file_df = summary_obj.per_file_metrics_df
-    if curation_df is None or curation_df.empty:
-        summary_obj.best_ms1_metrics_df = pd.DataFrame()
-        return
-    if per_file_df is None or per_file_df.empty:
-        summary_obj.best_ms1_metrics_df = pd.DataFrame()
-        return
+    if curation_df is None or curation_df.empty or per_file_df is None or per_file_df.empty:
+        return pd.DataFrame()
 
     metric_cols = [
         "mz_rt_uid",
         "best_ms1_file", "best_ms1_rt", "best_ms1_mz", "best_ms1_mz_centroid",
         "best_ms1_intensity",
         "best_ms1_ppm_error", "best_ms1_rt_error",
-        "top3_mz_centroid_avg",
+        "top3_mz_centroid_avg", "top3_rt_peak_avg",
     ]
 
-    pf = summary_obj.per_file_metrics_df.copy()
+    pf = per_file_df.copy()
     pf["_peak_height_cmp"] = pd.to_numeric(pf["peak_height"], errors="coerce").fillna(-np.inf)
     pf = pf.sort_values(["mz_rt_uid", "_peak_height_cmp", "filename"], ascending=[True, False, True])
 
@@ -3821,17 +3922,15 @@ def _build_best_ms1_metrics_df(summary_obj: "AnalysisSummary") -> pd.DataFrame:
         "peak_height": "best_ms1_intensity",
     })
 
-    def _top3_mz_avg(grp: pd.DataFrame) -> pd.Series:
-        grp_sorted = grp.sort_values("_peak_height_cmp", ascending=False)
-        top3 = grp_sorted.head(3)
-        valid_mz = top3["mz_centroid"].dropna()
+    def _top3_avgs(grp: pd.DataFrame) -> pd.Series:
         return pd.Series({
-            "top3_mz_centroid_avg": float(valid_mz.mean()) if len(valid_mz) > 0 else np.nan,
+            "top3_mz_centroid_avg": top3_mean(grp["peak_height"], grp["mz_centroid"]),
+            "top3_rt_peak_avg":     top3_mean(grp["peak_height"], grp["rt_peak"]),
         })
 
     top3_agg = (
         pf.groupby("mz_rt_uid", sort=False)
-        .apply(_top3_mz_avg, include_groups=False)
+        .apply(_top3_avgs, include_groups=False)
         .reset_index()
     )
 
@@ -3856,18 +3955,18 @@ def _build_best_ms1_metrics_df(summary_obj: "AnalysisSummary") -> pd.DataFrame:
     )
     best_metrics_df["best_ms1_rt_error"] = best_metrics_df["best_ms1_rt"] - atlas_rt_peak
 
-    summary_obj.best_ms1_metrics_df = best_metrics_df[metric_cols]
-    logger.info(f"Best MS1 metrics dataframe built with {len(summary_obj.best_ms1_metrics_df)} rows.")
-    return
+    logger.info(f"Best MS1 metrics dataframe built with {len(best_metrics_df)} rows.")
+    return best_metrics_df[metric_cols]
+
 
 def _compute_row_metrics(
     rts_raw, ints_raw, mzs_raw
 ) -> tuple[float, float, float, float, float, float]:
     """Compute EIC metrics for a single (compound, file) row.
 
-    Operates on raw list/array values from the wide-format ms1_df.  All
-    arithmetic is done with numpy on pre-allocated float64 arrays so there
-    is no Python-level element iteration.
+    ``peak_height``, ``rt_peak`` and ``mz_centroid`` come from
+    :func:`metatlas2.shared_tools.utils.ms1_run_metrics` (the per-run values behind
+    the measured RT / m/z).
 
     Returns
     -------
@@ -3875,24 +3974,15 @@ def _compute_row_metrics(
     All values are Python floats; ``nan`` is returned for missing data.
     """
     _nan = float("nan")
-
-    try:
-        ints = np.asarray(ints_raw, dtype=np.float64)
-        ints = np.where(np.isnan(ints), 0.0, ints)
-    except (TypeError, ValueError):
+    peak_height, rt_peak, mz_centroid = ms1_run_metrics(rts_raw, ints_raw, mzs_raw)
+    if np.isnan(peak_height):
         return _nan, _nan, _nan, _nan, _nan, _nan
 
-    if ints.size == 0 or ints.max() == 0:
-        return _nan, _nan, _nan, _nan, _nan, _nan
-
-    try:
-        rts = np.asarray(rts_raw, dtype=np.float64)
-        mzs = np.asarray(mzs_raw, dtype=np.float64)
-    except (TypeError, ValueError):
-        return _nan, _nan, _nan, _nan, _nan, _nan
-
+    rts = np.asarray(rts_raw, dtype=np.float64)
+    ints = np.asarray(ints_raw, dtype=np.float64)
+    ints = np.where(np.isnan(ints), 0.0, ints)
+    mzs = np.asarray(mzs_raw, dtype=np.float64)
     peak_idx = int(np.argmax(ints))
-    peak_height = float(ints[peak_idx])
 
     # Trapezoid area — requires at least 2 points with valid RTs.
     valid_rt = np.isfinite(rts)
@@ -3901,16 +3991,11 @@ def _compute_row_metrics(
     else:
         peak_area = _nan
 
-    rt_peak = float(rts[peak_idx]) if peak_idx < rts.size and np.isfinite(rts[peak_idx]) else _nan
     mz_peak = float(mzs[peak_idx]) if peak_idx < mzs.size and np.isfinite(mzs[peak_idx]) else _nan
 
-    # Intensity-weighted centroids — use nansum so isolated NaN rts/mzs are skipped.
+    # Intensity-weighted RT centroid — nansum so isolated NaN rts are skipped.
     int_sum = float(np.nansum(ints))
-    if int_sum > 0:
-        rt_centroid = float(np.nansum(rts * ints) / int_sum)
-        mz_centroid = float(np.nansum(mzs * ints) / int_sum) if mzs.size > 0 else _nan
-    else:
-        rt_centroid = mz_centroid = _nan
+    rt_centroid = float(np.nansum(rts * ints) / int_sum) if int_sum > 0 else _nan
 
     return peak_height, peak_area, rt_peak, rt_centroid, mz_peak, mz_centroid
 
@@ -3954,6 +4039,8 @@ def _build_per_file_metrics_df(summary_obj: "AnalysisSummary") -> pd.DataFrame:
     (compound, file) and columns:
 
     * ``mz_rt_uid``, ``inchi_key``, ``adduct``, ``filename``
+    * ``file_group``   - sample-group label used for boxplot grouping
+    * ``file_type``    - LCMS run category used by :func:`per_file_metrics_for_step`
     * ``peak_height``  - maximum intensity in the window
     * ``peak_area``    - trapezoid-rule integrated area under the EIC curve
     * ``rt_peak``      - RT at the intensity maximum
@@ -3998,12 +4085,15 @@ def _build_per_file_metrics_df(summary_obj: "AnalysisSummary") -> pd.DataFrame:
         except Exception:
             file_groups[i] = ""
 
+    file_type_by_name = {f: _file_type_from_filename(f) for f in set(filenames)}
+
     summary_obj.per_file_metrics_df = pd.DataFrame({
         "mz_rt_uid":   mz_rt_uids,
         "inchi_key":   inchi_keys,
         "adduct":      adducts,
         "filename":    filenames,
         "file_group":  file_groups,
+        "file_type":   [file_type_by_name[f] for f in filenames],
         "peak_height": peak_heights,
         "peak_area":   peak_areas,
         "rt_peak":     rt_peaks,
@@ -4207,6 +4297,12 @@ def _load_data_from_db(
 def load_and_filter_for_gui(analysis_gui_obj):
     _load_data_from_db(analysis_gui_obj, list(analysis_gui_obj.auto_ided_atlas_obj.compound_mzrts.keys()))
     _apply_override_ms_filters(analysis_gui_obj)
+    # Drop runs excluded for the GUI step: they are neither shown nor used in any
+    # GUI calculation (window metrics, curation transfers).
+    exp = analysis_gui_obj.experimental_data
+    params = _params(analysis_gui_obj)
+    exp.ms1_df = exclude_runs_for_step(exp.ms1_df, params, "gui")
+    exp.ms2_df = exclude_runs_for_step(exp.ms2_df, params, "gui")
     for t_type in ["ISTD", "CROSS_POL"]:
         _transfer_curation(analysis_gui_obj, type=t_type)
 
@@ -4260,7 +4356,9 @@ def _transfer_curation(obj: "AnalysisGUI", type="ISTD"):
     
     # Find transferred compounds
     was_updated = pd.Series(False, index=merged.index)
-    cols_to_transfer = ['rt_peak', 'rt_min', 'rt_max', 'ms1_notes', 'ms2_notes', 'analyst_notes', 'identification_notes', 'other_notes']
+    # rt_peak is not transferred: it is recomputed below from this atlas's own MS1
+    # data within the transferred [rt_min, rt_max] bounds.
+    cols_to_transfer = ['rt_min', 'rt_max', 'ms1_notes', 'ms2_notes', 'analyst_notes', 'identification_notes', 'other_notes']
     for col in cols_to_transfer:
         src_col = f"{col}_src"
         if src_col not in merged.columns:
@@ -4273,6 +4371,29 @@ def _transfer_curation(obj: "AnalysisGUI", type="ISTD"):
     # Append transfer notes to any row that was updated
     merged.loc[was_updated, 'analyst_notes'] = merged.loc[was_updated, 'analyst_notes'].astype(str) + note
     logger.info(f"Applied {type} curation to {was_updated.sum()} row(s).")
+
+    # Recompute measured RT / m/z (and errors) for transferred rows within their new
+    # RT bounds, from this atlas's own MS1 data (already restricted to the GUI runs).
+    ms1_df = obj.experimental_data.ms1_df
+    if was_updated.any() and ms1_df is not None and not ms1_df.empty:
+        ms1_by_uid = {uid: grp for uid, grp in ms1_df.groupby("mz_rt_uid")}
+        for idx in merged.index[was_updated]:
+            grp = ms1_by_uid.get(merged.at[idx, "mz_rt_uid"])
+            if grp is None:
+                continue
+            rt, mz = measured_rt_mz(
+                grp["spec_rts"], grp["spec_ints"], grp["spec_mzs"],
+                float(merged.at[idx, "rt_min"]), float(merged.at[idx, "rt_max"]),
+            )
+            if np.isnan(rt):
+                continue
+            merged.at[idx, "rt_peak"] = rt
+            if "atlas_rt_peak" in merged.columns:
+                merged.at[idx, "rt_error"] = rt - float(merged.at[idx, "atlas_rt_peak"])
+            if not np.isnan(mz):
+                merged.at[idx, "mz"] = mz
+                atlas_mz = float(merged.at[idx, "atlas_mz"]) if "atlas_mz" in merged.columns else 0.0
+                merged.at[idx, "mz_error"] = (mz - atlas_mz) / atlas_mz * 1e6 if atlas_mz else 0.0
 
     # Finalize and Sync
     final_df = sanitize_curation_df(merged[[c for c in merged.columns if not c.endswith('_src')]])

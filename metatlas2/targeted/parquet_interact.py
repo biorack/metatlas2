@@ -20,7 +20,7 @@ logger = lcf.get_logger('analysis_summary')
 _COMPOUND_FILE_STR_COLS = [
     "mz_rt_uid", "identified_metabolite", "label", "inchi_key", "formula", "smiles",
     "inchi", "pubchem_cid", "iupac_name", "adduct", "best_ms1_file",
-    "filename", "file_group", "ms1_notes", "ms2_notes",
+    "filename", "file_group", "file_type", "ms1_notes", "ms2_notes",
     "msi_level", "control_filter", "overlapping_compound", "overlapping_inchi_keys",
     "isomer_details", "identification_notes", "analyst_notes", "other_notes",
     "best_ms2_file", "best_ms2_num_ions", "best_ms2_matching_ions",
@@ -490,7 +490,7 @@ def _build_compound_per_file_table(
     # Final-ID aliases to make parquet and spreadsheet columns line up.
     # mz_measured / mz_error / mz_ppmerror use the MS1 top-3 average (top3_mz_centroid_avg).
     # rt_error uses the absolute MS1-based RT error (|atlas_rt_peak - rt_peak|) where
-    # rt_peak is the mean of per-file peak RTs from analyze_ms1().
+    # rt_peak is top3_rt_peak_avg: the mean per-run rt_peak of the top-3 runs by peak_height.
     # MS2-derived values are retained in best_ms2_* columns for reference.
     merged["msms_file"] = merged.get("best_ms2_file", "")
     merged["msms_rt"] = pd.to_numeric(merged.get("best_ms2_rt"), errors="coerce")
@@ -516,7 +516,7 @@ def _build_compound_per_file_table(
     )
 
     # MS1-based rt_error: absolute difference between atlas RT peak and curation_df.rt_peak
-    # (rt_peak = mean of per-file peak RTs from analyze_ms1())
+    # (rt_peak = top3_rt_peak_avg, the mean per-run rt_peak of the top-3 runs by peak_height)
     ms1_rt = pd.to_numeric(merged.get("rt_peak"), errors="coerce")
     atlas_rt_num = pd.to_numeric(merged.get("atlas_rt_peak"), errors="coerce")
     merged["rt_theoretical"] = atlas_rt_num

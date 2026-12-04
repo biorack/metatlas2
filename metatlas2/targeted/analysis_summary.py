@@ -385,6 +385,8 @@ def make_identification_figure(
     overwrite: bool = True,
     max_workers: int | None = None,
 ) -> None:
+    # Only runs not excluded by exclude_lcmsruns["id_plots"]; measured values recomputed from them.
+    summary_obj = dbi.summary_for_step(summary_obj, "id_plots")
     if output_dir is None:
         output_dir = Path(summary_obj.paths['analysis_results_output_dir'])
     _pol_prefix = fpf.normalize_polarity(summary_obj.polarity).upper()
@@ -842,17 +844,24 @@ def _plot_eic(
 
     Each row of ms1_compound_df holds the EIC for one file in wide format:
     spec_rts (list of RTs), spec_ints (list of intensities).
+
+    Vertical lines: curated rt_min / rt_max (red dashed), atlas RT (black dotted),
+    and the measured RT (solid red) — the ``rt_peak`` shown as "Measured RT" in the
+    figure's info table and reported as ``rt_measured`` in the ID sheet.
     """
     rt_min = mc_row.get("rt_min", np.nan)
     rt_max = mc_row.get("rt_max", np.nan)
-    rt_peak = mc_row.get("atlas_rt_peak", np.nan)
+    atlas_rt_peak = mc_row.get("atlas_rt_peak", np.nan)
+    measured_rt = mc_row.get("rt_peak", np.nan)
 
     if not safe_isnan(rt_min):
         ax.axvline(safe_float(rt_min), color="red", linestyle="--", linewidth=1.5, alpha=0.7)
     if not safe_isnan(rt_max):
         ax.axvline(safe_float(rt_max), color="red", linestyle="--", linewidth=1.5, alpha=0.7)
-    if not safe_isnan(rt_peak):
-        ax.axvline(safe_float(rt_peak), color="black", linestyle=":", linewidth=3, alpha=0.7)
+    if not safe_isnan(atlas_rt_peak):
+        ax.axvline(safe_float(atlas_rt_peak), color="black", linestyle=":", linewidth=3, alpha=0.7)
+    if not safe_isnan(measured_rt):
+        ax.axvline(safe_float(measured_rt), color="red", linestyle="-", linewidth=1.5, zorder=3)
 
     if ms1_compound_df.empty:
         ax.text(0.5, 0.5, "No MS1 data", transform=ax.transAxes,
@@ -887,9 +896,10 @@ def _plot_compound_info_table(ax, mc_row: pd.Series) -> None:
     """Render a two-column key/value table of compound metadata.
 
     Uses the same ground-truth metrics as the Final ID sheet:
-      - Measured m/z  = top3_mz_centroid_avg (mean mz_centroid of top-3 files by peak_height)
+      - Measured m/z  = top3_mz_centroid_avg (mean mz_centroid of top-3 runs by peak_height)
       - m/z ppm Δ     = absolute ppm error vs atlas_mz
-      - Measured RT   = curation_df.rt_peak (mean of per-file peak RTs from analyze_ms1())
+      - Measured RT   = curation_df.rt_peak, which the summary sets to top3_rt_peak_avg
+                        (mean per-run rt_peak of the top-3 runs by peak_height)
       - RT Δ          = absolute RT error vs atlas_rt_peak
     """
     ax.axis("off")
@@ -1224,6 +1234,8 @@ def make_final_id_sheet(
 
     from metatlas2.shared_tools.workflow_objects import MS2Hit
 
+    # Only runs not excluded by exclude_lcmsruns["id_sheet"]; measured values recomputed from them.
+    summary_obj = dbi.summary_for_step(summary_obj, "id_sheet")
     if output_dir is None:
         output_dir = Path(summary_obj.paths['analysis_results_output_dir'])
 
@@ -1779,6 +1791,8 @@ def make_eic_thumbnails(
     rt_alignment_num = summary_obj.rt_alignment_number
     analysis_num = summary_obj.analysis_number
 
+    # Only runs not excluded by exclude_lcmsruns["chromatograms"]; measured values recomputed from them.
+    summary_obj = dbi.summary_for_step(summary_obj, "chromatograms")
     if output_dir is None:
         output_dir = Path(summary_obj.paths['analysis_results_output_dir'])
     _pol_prefix = fpf.normalize_polarity(summary_obj.polarity).upper()
@@ -2132,6 +2146,8 @@ def make_tic_thumbnails(
     The TIC is built from ``experimental_data.ms1_df_full_range`` when
     available, falling back to ``experimental_data.ms1_df``.
     """
+    # Only runs not excluded by exclude_lcmsruns["chromatograms"]; measured values recomputed from them.
+    summary_obj = dbi.summary_for_step(summary_obj, "chromatograms")
     if output_dir is None:
         output_dir = Path(summary_obj.paths["analysis_results_output_dir"])
     _pol_prefix = fpf.normalize_polarity(summary_obj.polarity).upper()
@@ -2362,6 +2378,8 @@ def make_compound_metric_plots(
     Compounds are laid out in a 5x5 grid per page.  Files are sorted by
     their ``run_number`` field (parsed from the filename).
     """
+    # Only runs not excluded by exclude_lcmsruns["data_sheets"]; measured values recomputed from them.
+    summary_obj = dbi.summary_for_step(summary_obj, "data_sheets")
     if output_dir is None:
         output_dir = Path(summary_obj.paths["analysis_results_output_dir"])
     _pol_prefix = fpf.normalize_polarity(summary_obj.polarity).upper()
@@ -2808,6 +2826,8 @@ def make_boxplots(
     max_workers: int | None = None,
 ) -> None:
 
+    # Only runs not excluded by exclude_lcmsruns["data_sheets"]; measured values recomputed from them.
+    summary_obj = dbi.summary_for_step(summary_obj, "data_sheets")
     if output_dir is None:
         output_dir = Path(summary_obj.paths['analysis_results_output_dir'])
     _pol_prefix = fpf.normalize_polarity(summary_obj.polarity).upper()
@@ -2964,6 +2984,8 @@ def make_best_ms2_hit_fragment_ions_csv(
 
     from metatlas2.shared_tools.workflow_objects import MS2Hit
 
+    # Only runs not excluded by exclude_lcmsruns["id_sheet"]; measured values recomputed from them.
+    summary_obj = dbi.summary_for_step(summary_obj, "id_sheet")
     if output_dir is None:
         output_dir = Path(summary_obj.paths['analysis_results_output_dir'])
     _pol_prefix = fpf.normalize_polarity(summary_obj.polarity).upper()
@@ -3093,6 +3115,8 @@ def make_data_sheets(
 ) -> None:
     """Export per-compound, per-file quantitative metric tables as wide-format CSVs."""
 
+    # Only runs not excluded by exclude_lcmsruns["data_sheets"]; measured values recomputed from them.
+    summary_obj = dbi.summary_for_step(summary_obj, "data_sheets")
     if output_dir is None:
         output_dir = Path(summary_obj.paths['analysis_results_output_dir'])
     _pol_prefix = fpf.normalize_polarity(summary_obj.polarity).upper()
