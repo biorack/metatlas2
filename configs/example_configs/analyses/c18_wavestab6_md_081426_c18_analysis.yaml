@@ -88,7 +88,7 @@ TARGETED_ANALYSES:
           ATLAS:
             tags: [Custom]
           PARAMS:
-            include_lcmsruns: # 'EXPERIMENTAL', 'ISTD', 'EXCTRL', 'REFSTD', 'INJBLK'
+            include_lcmsruns: # 'EXPERIMENTAL', 'ISTD', 'EXCTRL', 'REFSTD', 'INJBL'
             exclude_lcmsruns:
               data_extraction:
                 - QC
@@ -161,7 +161,7 @@ TARGETED_ANALYSES:
           ATLAS:
             tags: [Custom]
           PARAMS:
-            include_lcmsruns: # 'EXPERIMENTAL', 'ISTD', 'EXCTRL', 'REFSTD', 'INJBLK'
+            include_lcmsruns: # 'EXPERIMENTAL', 'ISTD', 'EXCTRL', 'REFSTD', 'INJBL'
             exclude_lcmsruns:
               data_extraction:
                 - QC
