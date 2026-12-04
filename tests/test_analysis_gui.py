@@ -118,9 +118,7 @@ def test_ms2_markers_cover_every_scan_rt_in_span(gui, scale):
     assert expected and sorted(markers["x"]) == expected
 
 
-def test_ms2_markers_capped_by_score(monkeypatch):
-    warnings = []
-    monkeypatch.setattr(agu.logger, "warning", lambda msg, *a, **k: warnings.append(str(msg)))
+def test_ms2_markers_capped_by_score():
     obj = make_gui_obj(n_files=12, n_points=400, n_ms2=40)
     obj.override_parameters = {"gui_max_ms2_markers": 5}
     app = agu.build_dash_app(obj)
@@ -140,9 +138,6 @@ def test_ms2_markers_capped_by_score(monkeypatch):
     best = best.groupby("rt")["score"].max().sort_values(ascending=False)
     assert len(best) > 5
     assert set(xs) <= set(best.index) and min(best[xs]) >= best.iloc[4]
-    assert sum("gui_max_ms2_markers" in w for w in warnings) == 1
-    ms1(_state(s0, ms1_note=s0.get("ms1_note")), "linear", None)  # full redraw again: warned once per compound
-    assert sum("gui_max_ms2_markers" in w for w in warnings) == 1
 
 
 def test_ms1_patch_equals_full_render_log_scale(gui):

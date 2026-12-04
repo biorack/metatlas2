@@ -374,3 +374,49 @@ class TestMs2ScanAndMarkerParams:
         for bad in (0, True, 1.5):
             with pytest.raises(ValueError, match="gui_max_ms2_markers"):
                 ldt._validate_gui_params({"gui_max_ms2_markers": bad})
+
+
+class TestExcludeLcmsruns:
+    """Per-step exclude_lcmsruns: blank/omitted steps get DEFAULT_EXCLUDE_LCMSRUNS."""
+
+    def _resolve(self, excl):
+        return ldt._validate_targeted_analysis_params({"exclude_lcmsruns": excl}, "test")["exclude_lcmsruns"]
+
+    def _defaults(self, **overrides):
+        out = {"data_extraction": [], **{k: list(v) for k, v in ldt.DEFAULT_EXCLUDE_LCMSRUNS.items()}}
+        out.update(overrides)
+        return out
+
+    def test_missing_setting_gives_all_defaults(self):
+        assert ldt._validate_targeted_analysis_params({}, "test")["exclude_lcmsruns"] == self._defaults()
+
+    def test_blank_steps_get_defaults(self):
+        # as in the example configs: only data_extraction filled in, other steps blank (null)
+        excl = {"data_extraction": ["QC", "NEG"], "gui": None, "id_sheet": None,
+                "chromatograms": None, "id_plots": None, "data_sheets": None}
+        assert self._resolve(excl) == self._defaults(data_extraction=["QC", "NEG"])
+
+    def test_explicit_lists_override_defaults(self):
+        resolved = self._resolve({"id_sheet": ["INJBL"], "data_sheets": []})
+        assert resolved["id_sheet"] == ["INJBL"]
+        assert resolved["data_sheets"] == []          # explicit empty list excludes nothing
+        assert resolved["gui"] == ldt.DEFAULT_EXCLUDE_LCMSRUNS["gui"]
+
+    def test_single_string_is_a_one_item_list(self):
+        assert self._resolve({"gui": "injbl"})["gui"] == ["injbl"]
+
+    def test_legacy_list_sets_data_extraction_only(self):
+        assert self._resolve(["QC"]) == self._defaults(data_extraction=["QC"])
+
+    def test_defaults_are_not_shared_between_analyses(self):
+        a = self._resolve(None)
+        a["gui"].append("qc")
+        assert self._resolve(None)["gui"] == ldt.DEFAULT_EXCLUDE_LCMSRUNS["gui"]
+
+    def test_unknown_step_is_rejected(self):
+        with pytest.raises(ValueError, match="unknown exclude_lcmsruns step"):
+            self._resolve({"id_plot": ["injbl"]})
+
+    def test_wrong_type_is_rejected(self):
+        with pytest.raises(ValueError, match="must be a dict or list"):
+            self._resolve("injbl")
