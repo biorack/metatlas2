@@ -8,6 +8,9 @@ Tested functions
 * :func:`safe_isnan`
 * :func:`as_list`
 * :func:`jsonable_list`
+* :func:`ms1_run_metrics`
+* :func:`top3_mean`
+* :func:`measured_rt_mz`
 """
 
 from __future__ import annotations
@@ -15,7 +18,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from metatlas2.shared_tools.utils import as_list, jsonable_list, safe_float, safe_isnan
+from metatlas2.shared_tools.utils import (
+    as_list, jsonable_list, measured_rt_mz, ms1_run_metrics, safe_float, safe_isnan, top3_mean,
+)
 
 
 # ===========================================================================
@@ -216,3 +221,74 @@ class TestJsonableList:
         arr = np.array([10, 20, 30], dtype=np.int32)
         result = jsonable_list(arr)
         assert result == [10, 20, 30]
+
+
+# ===========================================================================
+# ms1_run_metrics / top3_mean / measured_rt_mz
+# ===========================================================================
+
+class TestMs1RunMetrics:
+
+    def test_peak_height_rt_peak_and_weighted_centroid(self):
+        ph, rt, mz = ms1_run_metrics([1.0, 1.1, 1.2], [10, 30, 10], [100.0, 100.1, 100.4])
+        assert ph == pytest.approx(30)
+        assert rt == pytest.approx(1.1)
+        assert mz == pytest.approx((100.0 * 10 + 100.1 * 30 + 100.4 * 10) / 50)
+
+    def test_window_bounds_are_inclusive(self):
+        ph, rt, _ = ms1_run_metrics([1.0, 1.1, 1.2], [10, 30, 20], [1, 1, 1], rt_min=1.15, rt_max=1.2)
+        assert (ph, rt) == (pytest.approx(20), pytest.approx(1.2))
+
+    @pytest.mark.parametrize("rts,ints,lo,hi", [
+        ([], [], None, None),
+        ([1.0, 2.0], [0, 0], None, None),
+        ([1.0, 2.0], [5, 10], 3.0, 4.0),
+        ([1.0, 2.0], [5], None, None),
+    ])
+    def test_no_signal_returns_nan(self, rts, ints, lo, hi):
+        assert all(np.isnan(v) for v in ms1_run_metrics(rts, ints, [100.0] * len(rts), lo, hi))
+
+    def test_nan_intensity_treated_as_zero(self):
+        _, rt, _ = ms1_run_metrics([1.0, 2.0], [np.nan, 5.0], [100.0, 100.0])
+        assert rt == pytest.approx(2.0)
+
+
+class TestTop3Mean:
+
+    def test_uses_three_highest_peaks(self):
+        assert top3_mean([10, 1000, 900, 800], [9.0, 1.0, 1.2, 1.4]) == pytest.approx(1.2)
+
+    def test_uses_all_when_three_or_fewer(self):
+        assert top3_mean([1000, 10], [1.0, 2.0]) == pytest.approx(1.5)
+
+    def test_count_mismatch_averages_all_valid_values(self):
+        assert top3_mean([1000, 900, 800, 10], [1.0, np.nan, 1.4, 1.6]) == pytest.approx(4.0 / 3)
+
+    def test_runs_without_peak_are_ignored(self):
+        assert top3_mean([np.nan, 1000, 900], [np.nan, 1.0, 1.2]) == pytest.approx(1.1)
+
+    def test_no_valid_values_returns_nan(self):
+        assert np.isnan(top3_mean([1, 2], [np.nan, np.nan]))
+
+
+class TestMeasuredRtMz:
+
+    def test_top3_means_of_per_run_values(self):
+        rts = [[1.0, 1.1, 1.2]] * 4
+        ints = [[100, 1, 1], [1, 90, 1], [1, 1, 80], [5, 1, 1]]
+        mzs = [[100.0] * 3, [100.2] * 3, [100.4] * 3, [200.0] * 3]
+        rt, mz = measured_rt_mz(rts, ints, mzs)
+        assert rt == pytest.approx(1.1)
+        assert mz == pytest.approx(100.2)
+
+    def test_window_applies_before_ranking(self):
+        rts = [[1.0, 1.1, 1.2]] * 2
+        ints = [[100, 1, 1], [1, 1, 50]]
+        mzs = [[100.0] * 3, [100.4] * 3]
+        # outside [1.05, 1.25] run 1 only has height 1 at 1.1; run 2 peaks at 1.2
+        rt, _ = measured_rt_mz(rts, ints, mzs, 1.05, 1.25)
+        assert rt == pytest.approx((1.1 + 1.2) / 2)
+
+    def test_no_data_returns_nan(self):
+        rt, mz = measured_rt_mz([[1.0]], [[0.0]], [[100.0]])
+        assert np.isnan(rt) and np.isnan(mz)

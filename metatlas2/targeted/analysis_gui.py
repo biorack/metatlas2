@@ -813,8 +813,9 @@ def build_dash_app(
         Delegates to ccc.analyze_ms1() (stage='post_curation_summary') so that
         metric definitions are identical to those used during curation object
         creation:
-          - rt_peak  = mean of each file's highest-intensity in-window RT point
-          - mz       = mean of all in-window mzs across all files
+          - rt_peak / mz = utils.measured_rt_mz(): mean per-run peak RT /
+            intensity-weighted m/z centroid over the 3 highest-peak runs
+        Runs excluded for the GUI step were already dropped at load time.
 
         The analyst's [rt_min, rt_max] window replaces the original in_feature
         mask: any point within the new window is treated as in-feature.
@@ -1294,10 +1295,10 @@ def build_dash_app(
         if len(x) > max_ms2_markers:
             if mz_rt_uid not in _ms2_marker_cap_warned:
                 _ms2_marker_cap_warned.add(mz_rt_uid)
-                logger.warning(
-                    f"MS2 markers for {mz_rt_uid}: showing the {max_ms2_markers} best-scoring of "
-                    f"{len(x)} distinct scan RTs in the plotted span (raise gui_max_ms2_markers to show all)."
-                )
+                #logger.warning(
+                #    f"MS2 markers for {mz_rt_uid}: showing the {max_ms2_markers} best-scoring of "
+                #    f"{len(x)} distinct scan RTs in the plotted span (raise gui_max_ms2_markers to show all)."
+                #)
             keep = np.sort(np.argsort(-sc, kind="stable")[:max_ms2_markers])
             x = x[keep]
         return {

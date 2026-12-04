@@ -356,19 +356,30 @@ ATLAS:
 
 | Parameter | Type | Description |
 |---|---|---|
-| `include_lcmsruns` | list of strings | LCMS run categories to be included for data extraction. Applied globally across all steps. When `null`, defaults to `EXPERIMENTAL`, `ISTD`, `EXCTRL`, `REFSTD`, `INJBLK`. Categories are determined by substrings in filenames using the logic described in the section [below](#lcms-file-categorization). |
-| `exclude_lcmsruns` | dict of lists | Per-step exclusion filters. Keys are `data_extraction`, `gui`, `id_sheet`, `chromatograms`, `id_plots`, `data_sheets`. Each value is a list of LCMS run categories to exclude at that step. |
+| `include_lcmsruns` | list of strings | LCMS run categories to be included for data extraction. Applied globally across all steps. When `null`, defaults to `EXPERIMENTAL`, `ISTD`, `EXCTRL`, `REFSTD`, `INJBL`. Categories are determined by substrings in filenames using the logic described in the section [below](#lcms-file-categorization). |
+| `exclude_lcmsruns` | dict of lists | Per-step exclusion filters. Keys are `data_extraction`, `gui`, `id_sheet`, `chromatograms`, `id_plots`, `data_sheets`. Each value is a list of LCMS run categories to exclude at that step. A step left blank or omitted uses its default (see below); give a list to override it, or `[]` to exclude nothing. |
 
 The `exclude_lcmsruns` step keys are:
 
-| Step key | Affected output |
-|---|---|
-| `data_extraction` | Which runs have EIC/MS2 data extracted. |
-| `gui` | Which runs appear in the interactive curation GUI. |
-| `id_sheet` | Which runs appear in the identification summary sheet. |
-| `chromatograms` | Which runs are plotted in chromatogram summaries. |
-| `id_plots` | Which runs appear in identification plots. |
-| `data_sheets` | Which runs appear in exported data sheets. |
+| Step key | Default exclusions | Affected output |
+|---|---|---|
+| `data_extraction` | none | Which runs have EIC/MS2 data extracted. |
+| `gui` | `INJBL` | Which runs are shown in the curation GUI and used for every GUI calculation: the measured RT/m/z, RT-bound suggestions and EIC traces computed when the curation container is created, values recomputed when the RT window is edited, and curation transferred from ISTD or opposite-polarity compounds. |
+| `id_sheet` | `INJBL`, `REFSTD` | Which runs are used for the identification sheet (measured RT/m/z, `max_intensity`, best MS2 hit) and the best-MS2-hit fragment CSV. These are also the measured values stored with the curated atlas and in the parquet compound tables. |
+| `chromatograms` | `INJBL` | Which runs are plotted in the EIC and TIC thumbnails. |
+| `id_plots` | `INJBL`, `REFSTD` | Which runs are used for the identification figures (EICs, MS2 hits, measured RT/m/z in the info table) and for all compound metric plots (`compound_peak_heights.pdf`, `compound_rt_peaks.pdf`, boxplots). |
+| `data_sheets` | `INJBL` | Which runs appear in the exported data sheets, and so in the filtered peak-height, log-fold-change and metabomap outputs built from them. |
+
+Every step computes its measured values from its own runs only. The analysis parquet `compound_file` table keeps every extracted run and has a `file_type` column for filtering at query time.
+
+**Measured RT and m/z**
+
+Everywhere a compound's measured RT (`rt_peak`, `rt_measured`) or m/z (`mz`, `mz_measured`) is calculated, the same method is used:
+
+1. For each run, within the active RT window: the peak height (maximum intensity), the RT of the highest-intensity point, and the intensity-weighted m/z centroid.
+2. The measured RT and m/z are the means of those per-run RTs and centroids over the 3 runs with the highest peak heights (all runs if there are 3 or fewer). If the number of valid values differs from the number of valid peak heights, the mean of all valid values is used instead.
+
+The active RT window depends on the stage: the extraction window and then the final (re-centred or suggested) bounds when the curation container is created, the analyst's bounds in the GUI, and the curated bounds in the summary.
 
 **MS1 parameters**
 

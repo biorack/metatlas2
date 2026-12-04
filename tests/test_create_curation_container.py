@@ -239,6 +239,48 @@ class TestAnalyzeMs1:
         assert len(result["max_eic_rt"]) > 0
 
 
+    def test_rt_and_mz_are_top3_means(self, adenine_compound):
+        """rt_peak / mz = mean per-run apex RT / m/z centroid of the 3 highest-peak runs."""
+        uid = adenine_compound.mz_rt_uid
+        rts = [ADENINE_RT - 0.1, ADENINE_RT, ADENINE_RT + 0.1]
+
+        def _run(name, ints, mz):
+            return {"mz_rt_uid": uid, "filename": name, "spec_rts": rts, "spec_ints": ints,
+                    "spec_mzs": [mz] * 3, "in_feature": [True] * 3}
+
+        ms1 = pd.DataFrame([
+            _run("a.h5", [9e5, 1e3, 1e3], ADENINE_MZ),          # apex -0.1
+            _run("b.h5", [1e3, 8e5, 1e3], ADENINE_MZ + 0.001),  # apex  0.0
+            _run("c.h5", [1e3, 1e3, 7e5], ADENINE_MZ + 0.002),  # apex +0.1
+            _run("d.h5", [2e3, 1e3, 1e3], ADENINE_MZ + 0.5),    # not in top 3
+        ])
+        for stage in ("manual_curation_creator", "post_curation_summary"):
+            result = analyze_ms1(_atlas_row(), ms1, stage=stage)
+            assert result["rt_peak"] == pytest.approx(ADENINE_RT)
+            assert result["rt_error"] == pytest.approx(0.0, abs=1e-9)
+            assert result["mz"] == pytest.approx(ADENINE_MZ + 0.001)
+
+    def test_rt_peak_recomputed_within_final_bounds(self, adenine_compound):
+        """At creation, rt_peak is measured within the final [rt_min, rt_max] (single run: its apex)."""
+        uid = adenine_compound.mz_rt_uid
+        rts = [ADENINE_RT + (i - 20) * 0.03 for i in range(41)]
+        ints = [max(1.0, 1e5 * (1.0 - abs(i - 22) * 0.06)) for i in range(41)]
+        ms1 = pd.DataFrame([{
+            "mz_rt_uid": uid, "filename": "f.h5", "spec_rts": rts, "spec_ints": ints,
+            "spec_mzs": [ADENINE_MZ] * 41, "in_feature": [True] * 41,
+        }])
+        for cutoff in (None, 0.0):
+            result = analyze_ms1(_atlas_row(), ms1, apply_bounds_cutoff=cutoff)
+            rt_arr, int_arr = np.asarray(rts), np.asarray(ints)
+            in_win = (rt_arr >= result["rt_min"]) & (rt_arr <= result["rt_max"])
+            expected = rt_arr[in_win][np.argmax(int_arr[in_win])]
+            assert result["rt_peak"] == pytest.approx(expected)
+            s_win = (rt_arr >= result["suggested_rt_min"]) & (rt_arr <= result["suggested_rt_max"])
+            assert result["suggested_rt_peak"] == pytest.approx(
+                rt_arr[s_win][np.argmax(int_arr[s_win])]
+            )
+
+
 # ===========================================================================
 # _suggest_rt_bounds_from_ms1
 # ===========================================================================

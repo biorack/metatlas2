@@ -332,6 +332,7 @@ Add a suffix (see **Query Builder Guide** below) to turn a column name into a fi
 | `smiles` | string | SMILES string |
 | `filename` | string | Raw LC-MS filename |
 | `file_group` | string | Sample group label |
+| `file_type` | string | LCMS run category (`experimental`, `istd`, `injbl`, `refstd`, `exctrl`, `txctrl`, `qc`, `qc-c18qu`). Includes every extracted run; filter on this column to reproduce an `exclude_lcmsruns` step, e.g. `file_type NOT IN ('injbl', 'refstd')`. |
 | `msi_level` | string | MSI identification level (`1`-`4`) |
 | `atlas_category` | string | Atlas category, e.g. `REF`, `EMA` |
 | `atlas_name` | string | Atlas name |
@@ -358,7 +359,7 @@ Add a suffix (see **Query Builder Guide** below) to turn a column name into a fi
 
 ### `grain: "compound_lfc"` — one row per compound x condition pair
 
-All `compound_file` columns above **except** `filename`, `file_group`,
+All `compound_file` columns above **except** `filename`, `file_group`, `file_type`,
 `peak_height`, `peak_area`, `total_score`, `mz_quality`, `rt_quality`,
 `msms_quality`, plus:
 
