@@ -1,281 +1,212 @@
-# Portable Mode (running metatlas2 off NERSC)
+# Running metatlas2 off NERSC (portable mode)
 
-Off NERSC, metatlas2 runs in **portable mode**: `scripts/metatlas2.sh` uses Docker instead of
-Shifter. Portable mode has two branches. They share the same code path and differ only in
-which data they use:
+Off NERSC, `metatlas2.sh` runs the same targeted workflow in **portable mode**: it runs the
+metatlas2 container with Docker (laptops, workstations) or Apptainer (Dori and other HPC
+systems), and works only on data in one folder that you choose.
 
-| | **Local** (analysts) | **Sandbox** (developers) |
+## Which guide do I need?
+
+| You want to… | Guide |
+|---|---|
+| Run a targeted analysis on your laptop or workstation | **[portable_laptop.md](portable_laptop.md)** (Docker) |
+| Run a targeted analysis on Dori or another HPC cluster | **[portable_hpc.md](portable_hpc.md)** (Apptainer) |
+| Change the code and test it end to end on a small dataset | **[sandbox_development.md](sandbox_development.md)** (Docker) |
+
+Those guides are step-by-step. This page is the reference they share.
+
+---
+
+## What you provide
+
+Only three things:
+
+1. **A container runtime**: Docker on a laptop, Apptainer on an HPC system.
+2. **Your raw data as `.h5` files** (not `.raw`; see [Raw data](#raw-data)).
+3. **An analysis config** that selects atlases by UID (see [The analysis config](#the-analysis-config)).
+
+Everything else is downloaded automatically on the first run:
+
+| What | Size | Where it goes |
 |---|---|---|
-| Purpose | Run the targeted workflow on your own data | Change the code safely and test it end to end |
-| Command | `metatlas2.sh run ...`, `metatlas2.sh jupyter` | `metatlas2.sh --sandbox [--image TAG]` |
-| Data | Your `.h5` files + config under `$METATLAS_DATA_DIR` | Sandbox package from Zenodo in `~/.metatlas2-sandbox/` |
-| Main database | Copy of the NERSC main DB, downloaded from Zenodo | Built from scratch on every launch |
-| Atlases | Already in the main DB, or added with `add-atlases`, selected by `uid` | Added from `sandbox/inputs/` by the sandbox notebook |
-| Code | Code in the latest image | Your local clone, mounted live (`--dev`) |
-| Image | Always `latest` (`--image` is rejected) | `latest` or any tag given with `--image` |
-| Writes back to NERSC | Never | Never |
+| The metatlas2 image (`ghcr.io/biorack/metatlas2:latest`) | ~2.5 GB | Docker's image store, or `$METATLAS_DATA_DIR/.apptainer/` |
+| The main database (compounds, atlases, MS/MS refs), from Zenodo | ~140 MB | `$METATLAS_DATA_DIR/databases/main_db/` |
+| The ModelSEED table, used by the summary | ~13 MB | `$METATLAS_DATA_DIR/databases/modelseed_db/` |
 
-On NERSC nothing changes: Shifter is detected automatically, and JupyterHub uses the
-`metatlas2` and `metatlas2-dev` kernels (see [initial_setup.md](initial_setup.md)).
+Each run checks for a newer image and database and downloads it if there is one.
 
 ---
 
-## Prerequisites (both branches)
+## The data folder (`METATLAS_DATA_DIR`)
 
-1. **Docker**, installed and running:
-   - macOS / Windows: [Docker Desktop](https://www.docker.com/products/docker-desktop)
-     (Windows: enable WSL 2 integration and run everything below inside WSL)
-   - Linux: [Docker Engine](https://docs.docker.com/engine/install/) or Docker Desktop.
-     If you see `docker: permission denied`, run `sudo usermod -aG docker $USER` and log out and back in.
-
-   Check: `docker --version`
-2. **Internet access**: used to pull the image and download the Zenodo data.
-3. **The `metatlas2.sh` script**:
-   ```bash
-   git clone https://github.com/biorack/metatlas2.git ~/metatlas2
-   echo 'export PATH="${HOME}/metatlas2/scripts:${PATH}"' >> ~/.bashrc   # ~/.zshrc on macOS
-   source ~/.bashrc
-   ```
-
-The image (`ghcr.io/biorack/metatlas2`) is public, so no registry login is needed. Every
-portable run pulls the tag first, so `latest` is always current.
-
----
-
-## Local: run the workflow on your own data
-
-### 1. Set `METATLAS_DATA_DIR`
-
-This is the single root folder for all your metatlas2 data.
-
-```bash
-export METATLAS_DATA_DIR="/path/to/your/metatlas_data"   # add to ~/.bashrc or ~/.zshrc
-mkdir -p "${METATLAS_DATA_DIR}"
-```
-
-Layout:
+All metatlas2 data lives under one folder, named by the `METATLAS_DATA_DIR` environment
+variable. The container can see only this folder.
 
 ```
 $METATLAS_DATA_DIR/
-├── raw_data/<owner>/<project_name>/*.h5    # your raw data (owner = GENERAL.owner, jgi or egsb)
-├── configs/                                # every config/CSV you pass to metatlas2.sh
-├── databases/
-│   ├── main_db/metatlas.duckdb             # downloaded from Zenodo on first run
-│   └── modelseed_db/modelseed.tsv          # downloaded on first use by the summary
-└── projects/targeted_outputs/<owner>/<user>/<project_name>/   # outputs
+├── raw_data/<owner>/<project_name>/*.h5   # your raw data (you copy it here)
+├── configs/                               # every config/CSV you pass to metatlas2.sh (you create these)
+├── databases/                             # downloaded automatically
+├── projects/targeted_outputs/<owner>/<user>/<project_name>/   # results
+├── exports/                               # get-atlases fetch / get-db-table output by default
+└── logs/
 ```
 
-### 2. Place the raw data
+---
 
-Raw data must be `.h5` files (as produced by the NERSC conversion pipeline), at
-`$METATLAS_DATA_DIR/raw_data/<owner>/<project_name>/`:
-- `<owner>` must match `GENERAL.owner` in your config. It also selects the filename-parsing
-  rules, so it must be `jgi` or `egsb`.
-- `<project_name>` must match `--project` exactly. It needs at least 5 underscore-separated
-  fields, for example `20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX`.
+## Raw data
 
-### 3. The main database
+Raw data must be `.h5` files produced by the NERSC conversion pipeline. `.raw` → `.h5`
+conversion runs only on NERSC. Copy the project folder from NERSC, for example:
 
-On the first `metatlas2.sh` call (and whenever `ZENODO_MAIN_DB_DOI` in `metatlas2.sh` changes),
-the NERSC main DB (about 150 MB) is downloaded to `databases/main_db/metatlas.duckdb`.
+```bash
+# from your laptop or Dori; <owner> is jgi or egsb
+mkdir -p "${METATLAS_DATA_DIR}/raw_data/<owner>"
+rsync -av --include='*/' --include='*.h5' --exclude='*' \
+    <nersc_user>@dtn01.nersc.gov:/global/cfs/cdirs/metatlas/raw_data/<owner>/<project_name> \
+    "${METATLAS_DATA_DIR}/raw_data/<owner>/"
+```
 
-> **A new DB version replaces your copy, including any atlases you added.** To keep your
-> current copy, add `--skip-db-update` to every command. If no DB exists yet, `--skip-db-update`
-> only prints a warning and continues.
+(Globus between the NERSC DTN endpoint and your machine works too, and is faster for large projects.)
 
-### 4. Atlases: use UIDs, not tags
+The folder must be `$METATLAS_DATA_DIR/raw_data/<owner>/<project_name>/`:
+- `<owner>` must match `GENERAL.owner` in your config: `jgi` or `egsb`. It also selects the
+  file-name rules used to tell QC, ISTD, blank and sample runs apart, so the `.h5` file names
+  must follow the JGI/EGSB naming convention (see
+  [LCMS file categorization](run_targeted_analysis.md#lcms-file-categorization)).
+- `<project_name>` must match `--project` exactly and have at least 5 underscore-separated
+  fields, e.g. `20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX`.
 
-The centralized atlas Google Sheet is not available off NERSC. A config that uses
-`ATLAS.tags` stops right away with an error. Instead, use `ATLAS.uid`:
+---
 
-- **An atlas already in the main DB**: find its UID with
-  `metatlas2.sh get-atlases query --chromatography HILICZ --polarity POS`.
-- **Your own atlas**: add it to your local DB, then copy the UID it prints
+## The analysis config
+
+Start from an example in the repository:
+
+```bash
+mkdir -p "${METATLAS_DATA_DIR}/configs"
+cp <repo>/configs/example_configs/analyses/jgi_default_hilicz_config.yaml \
+   "${METATLAS_DATA_DIR}/configs/my_analysis.yaml"
+```
+
+Then edit it:
+- `GENERAL.owner`: `jgi` or `egsb`, matching your `raw_data/<owner>/` folder.
+- Every `ATLAS` block: `uid: <atlas uid>`, not `tags:` (see [Atlases](#atlases-use-uids-not-tags)).
+- `upload_to_gdrive: false`, unless you set up [Google Drive upload](#google-drive-upload-optional).
+- `GENERAL.max_workers`: the number of parallel workers for data extraction (default 2).
+  Set it to the number of CPUs you can use.
+
+All the settings are described in [run_targeted_analysis.md](run_targeted_analysis.md#config-file-analysisyaml).
+
+### Config files are passed by name
+
+Files you pass to `metatlas2.sh` must be in `$METATLAS_DATA_DIR/configs/`. Pass only the file
+name, or a path relative to that folder such as `myproject/config.yaml`:
+
+```bash
+metatlas2.sh run --config my_analysis.yaml ...            # reads $METATLAS_DATA_DIR/configs/my_analysis.yaml
+```
+
+This applies to `run --config`, `add-atlases`/`add-msms-refs`/`standards-annotation --config_path`
+and `add-compounds --input_csv`. An absolute path, or a path containing `..`, is rejected
+with a message telling you where to move the file.
+
+Paths written *inside* a file (such as the atlas tables listed in an `add-atlases` config, or
+`GENERAL.msms_refs_path`) and `--output_path` values are used as they are: give them as
+absolute paths inside `$METATLAS_DATA_DIR`.
+
+---
+
+## Atlases: use UIDs, not tags
+
+The centralized atlas Google Sheet is available only on NERSC, so a config that uses
+`ATLAS.tags` stops with an error. Select every atlas with `ATLAS.uid` instead:
+
+- **An atlas already in the main database** (this includes the JGI production atlases): find
+  its UID with
+  ```bash
+  metatlas2.sh get-atlases query --chromatography HILICZ --polarity POS
+  ```
+- **Your own atlas**: add it to your copy of the database, then use the UID it prints
   (see [add_atlases_to_db.md](add_atlases_to_db.md)):
   ```bash
   metatlas2.sh add-atlases --config_path my_atlases.yaml --custom
   ```
-  New compounds can be added the same way with `metatlas2.sh add-compounds --input_csv my_compounds.csv`.
 
-If a config refers to a UID that isn't in your DB, the workflow stops with an error that names the missing atlas.
-
-`update-tags` (which edits the sheet) and `submit` (SLURM) are NERSC-only.
-
-### 5. Config
-
-Start from an example and edit it:
-
-```bash
-mkdir -p "${METATLAS_DATA_DIR}/configs"
-cp ~/metatlas2/configs/example_configs/analyses/jgi_default_hilicz_config.yaml \
-   "${METATLAS_DATA_DIR}/configs/my_analysis_config.yaml"
-```
-
-- `GENERAL.owner`: `jgi` or `egsb`, matching your `raw_data/<owner>/` folder
-- every `ATLAS` block: `uid: <atlas uid>` (and `polarity:` under `RT_ALIGNMENT`)
-- `upload_to_gdrive: false`, unless you set up Google Drive upload (see below)
-
-Files you pass to `metatlas2.sh` must be in `$METATLAS_DATA_DIR/configs/`, and you pass
-only the file name (or a path relative to that folder, such as `myproject/config.yaml`). This
-applies to `run --config`, `standards-annotation`/`add-atlases`/`add-msms-refs --config_path`,
-`add-compounds --input_csv`, `untargeted run --config` and `untargeted write-config FILE`.
-An absolute path, or a path containing `..`, is rejected with a message telling you where to move
-the file. The container sees only `$METATLAS_DATA_DIR`, and this rule keeps every file inside it.
-
-Paths written *inside* a file, such as the atlas files listed in an `add-atlases` config or
-`PROJECT.standards_input_file`, and `get-atlases`/`get-db-table --output_path`, are not rewritten:
-give them as absolute paths inside `$METATLAS_DATA_DIR`.
-
-### 6. Run
-
-```bash
-metatlas2.sh run \
-    --config  my_analysis_config.yaml \
-    --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
-    --rt-align-num 0 \
-    --analysis-num 0
-```
-
-This runs project setup, RT alignment and auto-identification, and writes curation notebooks to
-`projects/targeted_outputs/<owner>/<user>/<project_name>/RTA<N>/TGA<M>/`.
-
-### 7. Curate and summarize
-
-```bash
-metatlas2.sh jupyter            # JupyterLab at http://localhost:8889/lab (--port to change)
-```
-
-Open the generated curation notebook and run the GUI cell. Click **Open Dash App**
-(`http://localhost:8050/`), curate, then run the summary cell. See
-[manual_curation_and_summary.md](manual_curation_and_summary.md).
-
-On a headless remote machine, forward ports 8889 and 8050–8069. VS Code Remote SSH does this
-automatically. Otherwise use `ssh -L 8889:localhost:8889 -L 8050:localhost:8050 user@host`.
-
-### Google Drive upload (optional)
-
-Install rclone on your machine and run `rclone config` to create a Google Drive remote. Then set
-`GENERAL.gdrive_subfolder: <FOLDER_ID>` and `upload_to_gdrive: true` in the config.
-`metatlas2.sh` mounts `~/.config/rclone` into the container when it exists.
+If a config names a UID that isn't in your database, the run stops with an error that names it.
 
 ---
 
-## Sandbox: develop and test changes
+## Main database updates
 
-The sandbox runs the **whole** targeted workflow on a small, fixed dataset. On each launch it
-builds a fresh database (compounds → atlases → MS/MS refs), then runs project setup → RT
-alignment → auto-identification → curation GUI → summary. The code it runs comes from your local clone.
+When a new version of the main database is published, the next `metatlas2.sh` command
+downloads it.
 
-### Developer workflow
+> **A new version replaces your copy, including any atlases you added with `add-atlases`.**
+> To keep your copy, add `--skip-db-update` to every command (or re-add your atlases after
+> an update).
 
-0. **Check that the sandbox data package is current.** The Zenodo package holds only the subset
-   `.h5` files. Everything else the sandbox uses lives in the repo under `sandbox/inputs/`
-   (compounds, atlases, MS/MS refs, config templates), so you change those in your branch like
-   any other code. Publish a new package only when the h5 data must change: new runs, or atlas
-   m/z or RT windows that the current subset doesn't cover. See
-   [Updating the sandbox data package](#updating-the-sandbox-data-package).
-1. **Create a branch before editing anything.** The sandbox refuses to start on `main` or a
-   detached HEAD:
-   ```bash
-   cd ~/metatlas2
-   git switch main && git pull
-   git switch -c my-feature
-   ```
-2. **Launch:**
-   ```bash
-   metatlas2.sh --sandbox                 # latest image
-   metatlas2.sh --sandbox --image sha-abc1234   # a specific image's Python environment
-   ```
-   This downloads the package (first time, or when `ZENODO_SANDBOX_DATA_DOI` changes) to
-   `~/.metatlas2-sandbox/`, **wipes the sandbox DB, configs and outputs**, and opens JupyterLab
-   at `http://localhost:8889/lab/tree/sandbox_workflow.ipynb`. With `--image TAG`, the notebooks
-   run on a kernel named `metatlas2-TAG` that uses that image's environment.
-3. **Run and iterate.** Run the notebook top to bottom. Part 1 builds the DB (it skips itself if
-   the DB already exists), and Part 2 runs the workflow. Edit code in your clone on your machine,
-   then use **Kernel → Restart Kernel** and re-run. Your clone is mounted read-only and comes first
-   on `PYTHONPATH`, so edits take effect without rebuilding anything. To keep earlier results for
-   comparison, change `rt_alignment_number` and/or `analysis_number` before re-running Part 2.
-   Every run from this launch is kept until the next `--sandbox` launch.
-4. **Curate and summarize.** Open the generated curation notebooks in
-   `projects/targeted_outputs/jgi/<user>/<project>/RTA<N>/TGA<M>/`, run the GUI
-   (`http://localhost:8050/`), then run the summary.
-5. **Commit and open a PR from your machine** (not from inside the container):
-   ```bash
-   git add -p && git commit
-   git push -u origin my-feature
-   ```
-   Then open a pull request into `main` on GitHub. CI runs the unit and system tests.
+---
 
-### What lives where
-
-```
-sandbox/
-├── sandbox_workflow.ipynb          # copied to ~/.metatlas2-sandbox/ on each launch
-├── inputs/                         # read directly from your clone by the notebook
-│   ├── compounds.csv
-│   ├── atlases/*.tsv
-│   ├── msms_refs.tab
-│   ├── modelseed.tsv               # copied into the sandbox DB folder on each launch
-│   └── configs/                    # templates; ${...} placeholders are filled by the notebook
-│       ├── atlases_config.yaml
-│       ├── msms_refs_config.yaml
-│       └── analysis_config.yaml    # atlas UIDs are filled in after add-atlases runs
-├── prepare_sandbox_data_package.sh # (NERSC) build + publish the h5 package
-└── subset_h5.py                    # shrinks h5 files to the atlas windows
-
-~/.metatlas2-sandbox/               # METATLAS_DATA_DIR inside the sandbox
-├── raw_data/jgi/20260101_JGI_XX_000000_SANDBOX_test_EXP000_HILICZ_TESTXXXX/*.h5   # from Zenodo
-├── sandbox_workflow.ipynb
-├── configs/                        # rendered configs (reset each launch)
-├── databases/main_db/              # sandbox DB (reset each launch)
-└── projects/targeted_outputs/      # outputs (reset each launch)
-```
-
-To force a fresh download of the package, delete `~/.metatlas2-sandbox/`.
-
-### Updating the sandbox data package
-
-On NERSC, from your branch:
+## Curation and summary
 
 ```bash
-export ZENODO_ACCESS_TOKEN=...      # Zenodo token with deposit access
-sandbox/prepare_sandbox_data_package.sh                       # build + publish
-sandbox/prepare_sandbox_data_package.sh /tmp/pkg --skip-zenodo-upload   # build only, to test
+metatlas2.sh jupyter
 ```
 
-The script copies the runs listed at its top from the source production project, shrinks them
-with `subset_h5.py` to the windows in `sandbox/inputs/atlases/*.tsv`, publishes a new Zenodo
-version, and updates `ZENODO_SANDBOX_DATA_DOI` in `scripts/metatlas2.sh`. **Commit that change**
-on your branch so others get the new package.
+This starts JupyterLab in the container and prints the address to open. Open the generated
+curation notebook in
+`projects/targeted_outputs/<owner>/<user>/<project_name>/RTA<N>/TGA<M>/`, run the GUI cell,
+click **Open Dash App**, curate, then run the summary cell. See
+[manual_curation_and_summary.md](manual_curation_and_summary.md).
+
+---
+
+## Google Drive upload (optional)
+
+Install rclone on the host and run `rclone config` to create a Google Drive remote. Then set
+`GENERAL.gdrive_subfolder: <FOLDER_ID>` and `upload_to_gdrive: true` in the config.
+`~/.config/rclone` is made available to the container. Without a matching rclone remote,
+the upload step only logs a warning.
+
+---
+
+## NERSC-only commands
+
+`submit` (NERSC's Slurm wrapper), `update-tags` (edits the atlas sheet) and `convert-raw`
+(raw file conversion) run only on NERSC. On Dori, use your own sbatch script instead of
+`submit` (see [portable_hpc.md](portable_hpc.md#run-as-a-batch-job)).
 
 ---
 
 ## Troubleshooting
 
-### `METATLAS_DATA_DIR is not set`
-Add `export METATLAS_DATA_DIR=/path/to/data` to `~/.bashrc` (or `~/.zshrc`) and re-source it.
+| Message | Fix |
+|---|---|
+| `METATLAS_DATA_DIR is not set` | Add `export METATLAS_DATA_DIR=...` to `~/.bashrc` (`~/.zshrc` on macOS) and open a new terminal. |
+| `no container runtime found` | Install Docker (laptop), or use a system with Apptainer. |
+| `uses 'tags', but local (non-NERSC) runs cannot access the centralized atlas sheet` | Replace `ATLAS.tags` with `ATLAS.uid` ([Atlases](#atlases-use-uids-not-tags)). |
+| `--config takes a file name in $METATLAS_DATA_DIR/configs, not a path` | Move the file into `$METATLAS_DATA_DIR/configs/` and pass only its name. |
+| `Unknown owner '...'. Expected one of: ['jgi', 'egsb']` | `GENERAL.owner` (and the `raw_data/<owner>/` folder) must be `jgi` or `egsb`. |
+| `Raw data directory not found` | Check that the `.h5` files are in `$METATLAS_DATA_DIR/raw_data/<owner>/<project_name>/`. |
+| `Main database not found` | The download failed, or you used `--skip-db-update` before any DB was downloaded. Re-run without `--skip-db-update`. |
+| `Could not parse short project name` | The project name needs at least 5 underscore-separated fields. |
+| The notebook asks you to select a kernel | Open it from `metatlas2.sh jupyter`, which registers the `metatlas2` kernel. |
 
-### `uses 'tags', but local (non-NERSC) runs cannot access the centralized atlas sheet`
-Replace `ATLAS.tags` with `ATLAS.uid` (see [Atlases](#4-atlases-use-uids-not-tags)).
+Runtime-specific problems are covered in [portable_laptop.md](portable_laptop.md#troubleshooting)
+and [portable_hpc.md](portable_hpc.md#troubleshooting).
 
-### `Unknown owner '...'. Expected one of: ['jgi', 'egsb']`
-`GENERAL.owner` (and the `raw_data/<owner>/` folder) must be `jgi` or `egsb`.
+---
 
-### `Raw data directory not found`
-Check that your `.h5` files are at `$METATLAS_DATA_DIR/raw_data/<owner>/<project_name>/`.
+## For maintainers: publishing the main database
 
-### `Main database not found`
-The Zenodo download failed, or you used `--skip-db-update` with no DB present. Re-run without
-`--skip-db-update`, or place `metatlas.duckdb` at `$METATLAS_DATA_DIR/databases/main_db/` yourself.
+Portable-mode users get the database from Zenodo, not from NERSC. Publish a new version
+whenever the NERSC main database changes in a way they need: a schema change, or new
+compounds, atlases or MS/MS references. On NERSC:
 
-### Sandbox: `the sandbox runs your local clone ..., which is on 'main'`
-Create a feature branch first: `git switch -c <branch-name>`.
+```bash
+export ZENODO_ACCESS_TOKEN=...      # token with deposit:write and deposit:actions
+scripts/upload_main_db_to_zenodo.sh
+```
 
-### Notebook asks to select a kernel
-The generated notebooks expect `metatlas2` (latest) or `metatlas2-<tag>`. Launch JupyterLab
-with the same image you ran the workflow with (`metatlas2.sh --sandbox --image <tag>`).
-
-### GUI not accessible at `localhost:8050`
-- The GUI is started from the curation notebook, not by `metatlas2.sh run`.
-- On a remote machine, make sure port forwarding is active.
-- If 8050 is busy the app picks the next free port (8051–8069). Use the link the cell prints.
+The script publishes a new version and updates `ZENODO_MAIN_DB_DOI` in `scripts/metatlas2.sh`.
+Commit and push that change; users download the new database on their next command.

@@ -10,7 +10,7 @@ This document covers the metatlas2 test suite, how to run and extend it, and how
 2. **Try the change end to end**:
    - Off NERSC: `metatlas2.sh --sandbox` builds a fresh DB and runs the whole targeted workflow
      (setup → RT alignment → auto-ID → GUI → summary) on the sandbox dataset, with your clone
-     mounted live. See [portable_mode.md](portable_mode.md#sandbox-develop-and-test-changes).
+     mounted live. See [sandbox_development.md](sandbox_development.md).
    - On NERSC: use the `metatlas2 (dev - local repo)` kernel, or `metatlas2.sh --dev ...`.
 3. **If the sandbox h5 data must change** (new runs, or atlas windows outside the current
    subset), publish a new package with `sandbox/prepare_sandbox_data_package.sh` on NERSC and

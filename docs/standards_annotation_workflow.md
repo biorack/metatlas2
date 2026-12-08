@@ -118,9 +118,9 @@ two cause an error. Summary export expects CE labels `CE102040` and
 Copy and edit the [example standards config](/global/cfs/cdirs/metatlas/projects/reference_standards_annotation/reference_standards_inputs/example_standards_annotation.yaml).
 At minimum, `PROJECT.standards_run_name` and `PROJECT.standards_input_file`
 are required. **Important**: make sure to use the absolute path to the correct input CSV file
-you created in Step 2. Off NERSC (Docker), that CSV must be inside `$METATLAS_DATA_DIR`, and the
+you created in Step 2. Off NERSC (Docker or Apptainer), that CSV must be inside `$METATLAS_DATA_DIR`, and the
 YAML config itself must be in `$METATLAS_DATA_DIR/configs/` and passed by name
-(`--config_path my_standards.yaml`); see [portable_mode.md](portable_mode.md#5-config).
+(`--config_path my_standards.yaml`); see [portable_mode.md](portable_mode.md#config-files-are-passed-by-name).
 
 ```yaml
 PROJECT:
@@ -182,7 +182,7 @@ Tags select from the centralized atlas sheet for that chromatography and polarit
 a main-database QC atlas. UID selection does not require sheet access and
 validates the atlas chromatography, polarity, and category. Chromatography
 keys are case-insensitive but must use the canonical name that filenames are
-mapped to (e.g. `HILIC`, not `HILICZ`). Off NERSC (Docker), `tags` are rejected;
+mapped to (e.g. `HILIC`, not `HILICZ`). Off NERSC, `tags` are rejected;
 use `uid`.
 
 `PROJECT.chem_source` is an optional string written to every deposited atlas

@@ -15,10 +15,10 @@ Complete the one-time environment setup described in [initial_setup.md](initial_
 ## Command-line usage
 
 ```bash
-metatlas2.sh add-compounds --input_csv /path/to/compounds.csv
+metatlas2.sh add-compounds --input_csv compounds.csv
 ```
 
-The `metatlas2.sh` wrapper runs the command inside a Shifter (NERSC) or Docker (local) container. Shifter auto-mounts all NERSC GPFS filesystems read-write, so the script can write to `metatlas.duckdb`. With Docker, only `$METATLAS_DATA_DIR` is mounted: put the input file in `$METATLAS_DATA_DIR/configs/` and pass only its name (`--input_csv compounds.csv`). See [portable_mode.md](portable_mode.md#5-config).
+The `metatlas2.sh` wrapper runs the command inside a container: Shifter on NERSC, Docker or Apptainer elsewhere. On NERSC, `--input_csv` is an ordinary path (absolute, or relative to your current directory). Off NERSC, only `$METATLAS_DATA_DIR` is visible to the container: put the input file in `$METATLAS_DATA_DIR/configs/` and pass only its name (`--input_csv compounds.csv`). See [portable_mode.md](portable_mode.md#config-files-are-passed-by-name).
 
 The log is written to `$METATLAS_DATA_DIR/logs/add_compounds_to_db.log` and echoed to stdout.
 

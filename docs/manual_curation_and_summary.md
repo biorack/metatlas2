@@ -79,7 +79,7 @@ Run the GUI cell. The Dash app launches in a background thread and a clickable l
 ```
 
 - **On NERSC JupyterHub:** The link is a JupyterHub proxy URL (e.g., `/user/<username>/proxy/8050/`; the app uses the first free port from 8050 upward). Click it to open the curation GUI in a new browser tab within your JupyterHub session.
-- **On a local machine (Docker mode):** The link is `http://localhost:<port>/` (8050, or the next free port up to 8069). Click it to open the GUI in your local browser.
+- **Off NERSC, from `metatlas2.sh jupyter`:** The link is `http://localhost:<port>/` (8050, or the next free port up to 8069). On a laptop, click it. On Dori or another cluster, the port must also be in your SSH tunnel (see [portable_hpc.md](portable_hpc.md#7-curate-and-summarize)).
 
 The GUI cell blocks until you click **Save & exit** in the GUI. Do not run the Summary cell until the GUI cell has finished executing.
 

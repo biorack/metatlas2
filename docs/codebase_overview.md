@@ -343,7 +343,7 @@ metatlas2/
 │   └── workflows/
 │       └── docker.yml                # CI: build + push on every push to main
 └── scripts/
-    ├── metatlas2.sh                  # Host wrapper script (all subcommands; --image, --dev, --sandbox)
+    ├── metatlas2.sh                  # Host wrapper script: Shifter/Docker/Apptainer (all subcommands; --image, --dev, --sandbox)
     ├── install_kernels.sh            # Registers metatlas2/metatlas2-dev/metatlas2-{tag} kernels
     └── pull_latest.sh                # Cronjob helper: shifterimg pull latest
 ```
@@ -437,7 +437,7 @@ To test local changes without waiting for CI to build and push an image:
    **Important:** only Python source code changes are picked up this way.  If you change `pyproject.toml` (add/upgrade a package) or the `Dockerfile` (add a system library), those changes live in the container image — you must push to `main`, wait for CI to build and push the new image, then run `pull_latest.sh` and `install_kernels.sh` before the dev kernel reflects them.
 2. **CLI subcommands** (`run`, `add-compounds`, `add-atlases`, `untargeted`, …): Add `--dev` to the wrapper script — the repository that `metatlas2.sh` lives in is prepended to `PYTHONPATH` inside the container (Docker also bind-mounts it read-only), ahead of the installed copy.  The same caveat applies: environment-level changes require a new image.
 3. **SLURM batch**: Dev mode is not currently supported for SLURM batch jobs.
-4. **Sandbox (off NERSC, Docker)**: On a feature branch, run `metatlas2.sh --sandbox` to build a fresh database and run the whole workflow on the sandbox dataset, with your clone mounted live. See [portable_mode.md](portable_mode.md#sandbox-develop-and-test-changes).
+4. **Sandbox (off NERSC, Docker)**: On a feature branch, run `metatlas2.sh --sandbox` to build a fresh database and run the whole workflow on the sandbox dataset, with your clone mounted live. See [sandbox_development.md](sandbox_development.md).
 
 ---
 

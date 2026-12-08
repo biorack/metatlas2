@@ -5,7 +5,7 @@
 Most analyses do not need this step. In an `analysis.yaml`, each `ATLAS` section selects its atlas in one of two ways:
 
 - `tags`: rows from the shared master atlas Google Sheet are selected by tag, and project setup creates (or reuses) the atlas record in the main database. Edit the sheet rows and their tags (see [update_centralized_atlas_tags.md](update_centralized_atlas_tags.md)) to change what is selected. Tags work on NERSC only.
-- `uid`: an atlas that already exists in the main database is used directly. Use `add-atlases` to create such an atlas for a custom compound list that is not in the sheet, or off NERSC, where tags are not available (see [portable_mode.md](portable_mode.md)).
+- `uid`: an atlas that already exists in the main database is used directly. Use `add-atlases` to create such an atlas for a custom compound list that is not in the sheet, or off NERSC, where tags are not available (see [portable_mode.md](portable_mode.md#atlases-use-uids-not-tags)).
 
 ---
 
@@ -18,16 +18,16 @@ Complete the one-time environment setup described in [initial_setup.md](initial_
 ## Command-line usage
 
 ```bash
-metatlas2.sh add-atlases --config_path /path/to/create_atlases.yaml
+metatlas2.sh add-atlases --config_path create_atlases.yaml
 ```
 
 For analyst-defined compounds without database InChIKeys, add `--custom`:
 
 ```bash
-metatlas2.sh add-atlases --config_path /path/to/create_atlases.yaml --custom
+metatlas2.sh add-atlases --config_path create_atlases.yaml --custom
 ```
 
-The `metatlas2.sh` wrapper runs the command inside a Shifter (NERSC) or Docker (local) container. Shifter auto-mounts all NERSC GPFS filesystems read-write, so the script can write to `metatlas.duckdb`. With Docker, only `$METATLAS_DATA_DIR` is mounted: put the config file in `$METATLAS_DATA_DIR/configs/` and pass only its name (`--config_path create_atlases.yaml`), and give every atlas file it lists as an absolute path inside `$METATLAS_DATA_DIR`. See [portable_mode.md](portable_mode.md#5-config).
+The `metatlas2.sh` wrapper runs the command inside a container: Shifter on NERSC, Docker or Apptainer elsewhere. On NERSC, `--config_path` is an ordinary path (absolute, or relative to your current directory). Off NERSC, only `$METATLAS_DATA_DIR` is visible to the container: put the config file in `$METATLAS_DATA_DIR/configs/` and pass only its name (`--config_path create_atlases.yaml`), and give every atlas file it lists as an absolute path inside `$METATLAS_DATA_DIR`. See [portable_mode.md](portable_mode.md#config-files-are-passed-by-name).
 
 The log is written to `$METATLAS_DATA_DIR/logs/add_atlases_to_db.log` and echoed to stdout.
 
@@ -177,7 +177,7 @@ Put the UID in an analysis config as `ATLAS: {uid: <atlas-uid>}`. To find UIDs l
 ### `add-msms-refs`: add MS/MS reference spectra
 
 ```bash
-metatlas2.sh add-msms-refs --config_path /path/to/msms_refs.yaml
+metatlas2.sh add-msms-refs --config_path msms_refs.yaml
 ```
 
 The config lists one or more tab-separated metatlas `.tab` exports (example: `configs/example_configs/msms/jgi_production_msms_refs.yaml`):
@@ -207,12 +207,12 @@ metatlas2.sh get-db-table --table-name atlases --output_path /path/to/atlases.cs
 |---|---|---|
 | `get-atlases query` | `--chromatography`, `--polarity`, `--atlas_category`, `--atlas_name`, `--created_by` | Optional filters. Prints UID, name, chromatography, polarity, category, creator and date for each matching atlas. |
 | `get-atlases fetch` | `--atlas_uids` (required) | Comma-separated atlas UIDs. |
-| | `--output_path` | A `.csv` file (one UID), a comma-separated list of files (one per UID), or a directory (writes `<uid>.csv`). Default: `$HOME/<uid>.csv`. |
+| | `--output_path` | A `.csv` file (one UID), a comma-separated list of files (one per UID), or a directory (writes `<uid>.csv`). Default: `$HOME/<uid>.csv` (off NERSC: `$METATLAS_DATA_DIR/exports/<uid>.csv`). |
 | `get-db-table` | `--table-name` (required) | Table to export; an unknown name lists the available tables. |
-| | `--output_path` | Destination CSV. Default: `$HOME/<table_name>_export.csv`. |
+| | `--output_path` | Destination CSV. Default: `$HOME/<table_name>_export.csv` (off NERSC: `$METATLAS_DATA_DIR/exports/`). |
 | all three | `--database_path` | Use a different DuckDB file instead of the main DB under `$METATLAS_DATA_DIR`. |
 
-With Docker, `$HOME` is not mounted into the container, so pass an `--output_path` inside `$METATLAS_DATA_DIR`.
+Off NERSC, an `--output_path` must be an absolute path inside `$METATLAS_DATA_DIR`; without one, files go to `$METATLAS_DATA_DIR/exports/`.
 
 ---
 

@@ -2,6 +2,8 @@
 
 Complete these steps **once** on any new NERSC account before running any metatlas2 workflow (adding compounds, adding atlases, or running a targeted analysis).
 
+Not on NERSC? Use [portable_laptop.md](portable_laptop.md) (Docker) or [portable_hpc.md](portable_hpc.md) (Dori and other HPC, Apptainer) instead.
+
 ---
 
 ## New analyst setup (NERSC)

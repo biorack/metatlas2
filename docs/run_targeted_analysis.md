@@ -12,7 +12,7 @@ The script can be run directly (`run` subcommand) or submitted as a Slurm batch 
 
 ## Prerequisites
 
-Complete the one-time environment setup described in [initial_setup.md](initial_setup.md) before running this workflow. If you are running **outside NERSC** (local laptop or non-NERSC HPC), see [portable_mode.md](portable_mode.md) for the full setup guide. Additionally:
+Complete the one-time environment setup described in [initial_setup.md](initial_setup.md) before running this workflow. If you are running **outside NERSC**, follow [portable_laptop.md](portable_laptop.md) (Docker) or [portable_hpc.md](portable_hpc.md) (Dori and other HPC, Apptainer) instead. Additionally:
 
 - The main metatlas database contains the compounds referenced by the master atlas sheet. New compounds still need to be added with `metatlas2.sh add-compounds` (see [add_compounds_to_db.md](add_compounds_to_db.md)); analysis atlas records are generated from the shared Google Sheet when the project is set up.
 - Each `ATLAS` section must specify exactly one selector: `tags` to use matching rows from the shared master atlas Google Sheet, or `uid` to reuse an atlas already in the main database. Tag-based configs need sheet access and configured service-account credentials, so they only work on NERSC; off NERSC (portable mode) a config with `tags` stops with an error. UID-based configs work everywhere.
@@ -59,7 +59,7 @@ A minimal valid project name: `20260101_JGI_XX_000000_MYPROJECT`
 
 ```bash
 metatlas2.sh run \
-    --config /path/to/analysis.yaml \
+    --config analysis.yaml \
     --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
     [--rt-align-num 0] \
     [--analysis-num 0] \
@@ -74,7 +74,7 @@ metatlas2.sh run \
 
 ```bash
 metatlas2.sh submit \
-    --config /path/to/analysis.yaml \
+    --config analysis.yaml \
     --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
     [--rt-align-num 0] \
     [--analysis-num 0] \
@@ -90,7 +90,7 @@ metatlas2.sh submit \
     [--time 00:30:00]
 ```
 
-The `submit` subcommand is NERSC only. It writes a Slurm batch script to a temporary file and immediately calls `sbatch` on it from the login node; `sbatch` prints the job ID. The job's stdout/stderr go to `auto_id_slurm_<jobid>.log`/`.err` in the project output directory. To pin the job to a specific image, use the wrapper flag: `metatlas2.sh --image sha-a1b2c3d submit ...`. `--dev` does not apply to the batch job.
+The `submit` subcommand is NERSC only (on Dori, see [portable_hpc.md](portable_hpc.md#run-as-a-batch-job)). It writes a Slurm batch script to a temporary file and immediately calls `sbatch` on it from the login node; `sbatch` prints the job ID. The job's stdout/stderr go to `auto_id_slurm_<jobid>.log`/`.err` in the project output directory. To pin the job to a specific image, use the wrapper flag: `metatlas2.sh --image sha-a1b2c3d submit ...`. `--dev` does not apply to the batch job.
 
 ---
 
@@ -100,7 +100,7 @@ The `submit` subcommand is NERSC only. It writes a Slurm batch script to a tempo
 
 | Argument | Required | Default | Description |
 |---|---|---|---|
-| `--config` | Yes | — | Path to the analysis YAML config file. Off NERSC (Docker), the file must be in `$METATLAS_DATA_DIR/configs/` and you pass only its name (e.g. `--config analysis.yaml`); see [portable_mode.md](portable_mode.md#5-config). |
+| `--config` | Yes | — | The analysis YAML config file. On NERSC, a path (absolute, or relative to your current directory). Off NERSC, the file must be in `$METATLAS_DATA_DIR/configs/` and you pass only its name (e.g. `--config analysis.yaml`); see [portable_mode.md](portable_mode.md#config-files-are-passed-by-name). |
 | `--project` | Yes | — | Project name. Must match the name of the raw data subdirectory under `$METATLAS_DATA_DIR/raw_data/<owner>/`. |
 | `--rt-align-num` | No | `0` | RT alignment iteration number. Increment this to run a new alignment attempt while preserving previous results. |
 | `--analysis-num` | No | `0` | Analysis iteration number. Increment to run multiple analysis passes under the same RT alignment. |
@@ -432,14 +432,14 @@ The category names used in `include_lcmsruns` and `exclude_lcmsruns` are case-in
 
 ```bash
 # 1. Add the compounds you're trying to identify to the database, if necessary (usually not used unless new reference standards are curated)
-metatlas2.sh add-compounds --input_csv /path/to/compounds.csv
+metatlas2.sh add-compounds --input_csv compounds.csv
 
 # 2. For tag selectors, confirm the tags select the intended rows in the shared master sheet.
 #    For a custom atlas, first add it with `metatlas2.sh add-atlases` and set `ATLAS.uid`.
 
 # 3. Run the full pre-curation workflow
 metatlas2.sh run \
-    --config /path/to/analysis.yaml \
+    --config analysis.yaml \
     --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
     --rt-align-num 0 \
     --analysis-num 0 \
@@ -450,7 +450,7 @@ metatlas2.sh run \
 
 ```bash
 metatlas2.sh run \
-    --config /path/to/analysis.yaml \
+    --config analysis.yaml \
     --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
     --rt-align-num 0 \
     --analysis-num 1 \
@@ -461,7 +461,7 @@ metatlas2.sh run \
 
 ```bash
 metatlas2.sh run \
-    --config /path/to/analysis.yaml \
+    --config analysis.yaml \
     --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
     --rt-align-num 0 \
     --analysis-num 0 \
@@ -472,7 +472,7 @@ metatlas2.sh run \
 
 ```bash
 metatlas2.sh run \
-    --config /path/to/analysis.yaml \
+    --config analysis.yaml \
     --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
     --rt-align-num 0 \
     --analysis-num 0 \
@@ -483,7 +483,7 @@ metatlas2.sh run \
 
 ```bash
 metatlas2.sh submit \
-    --config /path/to/analysis.yaml \
+    --config analysis.yaml \
     --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
     --qos regular \
     --cpus 16 \

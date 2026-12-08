@@ -9,7 +9,7 @@ metatlas2.sh update-tags remove --input-csv tags.csv
 metatlas2.sh update-tags retag --input-csv tags.csv
 ```
 
-`update-tags` is **NERSC only**: `metatlas2.sh` refuses it when running with Docker,
+`update-tags` is **NERSC only**: `metatlas2.sh` refuses it off NERSC (Docker or Apptainer),
 because the sheet credentials are only available on NERSC. `--input_csv` is accepted
 as an alias of `--input-csv`.
 
