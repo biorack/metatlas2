@@ -30,10 +30,10 @@ Run the notebook through Step 1 and click the "Open Standards Annotation GUI" li
 A Dash app will open in another tab in your browser. Complete the annotation by using
 checkboxes to select high-quality peaks (or manually create new peaks) that will go 
 into the centralized metatlas atlas table. After finishing peak selection (either
-a completed or partial analysis), click "Save and Exit" in the top right corner of
+a completed or partial analysis), click "Save & exit" in the top right corner of
 the GUI to ensure all changes are saved to the database. Note: all analyst input
-(checkboxes, notes, manual peaks) is saved every Next/Previous navigation, but the final
-"Save and Exit" does database checks and shuts down the app port.
+(checkboxes, notes, manual peaks) is saved every Next/Prev navigation, but the final
+"Save & exit" does database checks and shuts down the app port.
 
 ### Create peak selection summaries
 
@@ -84,16 +84,15 @@ Use the [example input CSV](/global/cfs/cdirs/metatlas/projects/reference_standa
 as a template. Supply one row per compound and standards sample + experiment;
 use separate rows for different chromatographies or RT windows. Use consistent
 compound names and structures across rows for the same compound. **Important**: the `group_name` 
-column must exactly match the 15th underscore-separated target filename field.
+column must exactly match (case-insensitive) the 13th underscore-separated filename field (`sample_name`).
 
 | Column | What to enter |
 |---|---|
-| `label` | The name used in review and exported as `Compound Label` in the output tables.
-| `compound_name` | An optional secondary name that is stored and exported as `Compound Name` in the output tables but not used during annotation. |
+| `compound_name` | Required. The compound name used throughout review and exported as `Compound Name`. It is also exported (with a ` (peakN)` suffix when several peaks are selected for one adduct) as `Compound Label`, the atlas `label` and the MS/MS `name`. |
 | `smiles`, `inchi`, `inchi_key` | Supply a valid SMILES (preferred) or InChI where possible. If only an InChIKey is available, the workflow attempts a PubChem lookup. Missing InChI/InChIKey can be derived from the structural information in the SMILES. |
 | `project_name` | The experiment folder name on disk for locating raw files, not a full path. The workflow searches `$METATLAS_DATA_DIR/raw_data/<owner>/<project_name>/*.h5`. |
 | `group_name` | The sample name parsed from the HDF5 filename, matched case-insensitively. It is not a substring search - the group in the input CSV must match the filename field exactly. |
-| `rt_min`, `rt_max` | Optional: The expected extraction window in minutes. Blank or nonnumeric values default to min or max TIC values from the files, respectively. |
+| `rt_min`, `rt_max` | Optional: The expected extraction window in minutes. Blank or nonnumeric values default to 0 and 20 min, respectively. |
 | `annotation_notes` | Optional: Existing notes for this input row for reference, carried through to the GUI, summaries, and atlases. |
 
 ### Rules and checks for expanding the input CSV
@@ -118,8 +117,10 @@ two cause an error. Summary export expects CE labels `CE102040` and
 
 Copy and edit the [example standards config](/global/cfs/cdirs/metatlas/projects/reference_standards_annotation/reference_standards_inputs/example_standards_annotation.yaml).
 At minimum, `PROJECT.standards_run_name` and `PROJECT.standards_input_file`
-are required. **Important**: make sure to use the absolute path to the correect input CSV file 
-you created in Step 2.
+are required. **Important**: make sure to use the absolute path to the correct input CSV file
+you created in Step 2. Off NERSC (Docker or Apptainer), that CSV must be inside `$METATLAS_DATA_DIR`, and the
+YAML config itself must be in `$METATLAS_DATA_DIR/configs/` and passed by name
+(`--config_path my_standards.yaml`); see [portable_mode.md](portable_mode.md#config-files-are-passed-by-name).
 
 ```yaml
 PROJECT:
@@ -167,7 +168,11 @@ RT_ALIGNMENT:
     rt_window_padding: 1.5
 ```
 
-Replace the example values with those appropriate to the experiment. Add an
+Replace the example values with those appropriate to the experiment. Keys
+that are omitted fall back to code defaults, which differ from the example
+values above (e.g. `ms1_mz_tolerance_ppm` 5.0, `ms1_min_num_points` 0,
+`gaussian_sigma` 1.0, `min_prominence_fraction` 0.03, `min_distance` 2,
+`min_width` 2). Add an
 `RT_ALIGNMENT` section for **every** chromatography in the input CSV, for example
 `HILIC` as well as `C18`. For each `ATLAS`, specify exactly one of `tags`
 (a nonempty list of tags or a single tag) or `uid` (an existing QC atlas UID
@@ -176,19 +181,22 @@ Tags select from the centralized atlas sheet for that chromatography and polarit
 (one tag must match). Tag selection requires sheet access and creates or reuses
 a main-database QC atlas. UID selection does not require sheet access and
 validates the atlas chromatography, polarity, and category. Chromatography
-keys are case-insensitive.
+keys are case-insensitive but must use the canonical name that filenames are
+mapped to (e.g. `HILIC`, not `HILICZ`). Off NERSC, `tags` are rejected;
+use `uid`.
 
 `PROJECT.chem_source` is an optional string written to every deposited atlas
 row that records where the reference standard molecules were obtained. Typically, 
-this would be the vendor or PI. If omitted, it is blank. The deposit command reads 
-its value from the config at deposit time, but they can be modified manually in the 
-atlas preview before uploading.
+this would be the vendor or PI. If omitted, it is blank. It is read from the config when the first deposit
+preview (dry run) for an alignment run is generated; later previews reuse that
+value. It can be modified manually in the atlas preview before uploading.
 
 `TAGS.atlas` is the list of tags written to every deposited atlas row. Note: 
 it is separate from the QC atlas selector `RT_ALIGNMENT.<chrom>.ATLAS.tags`.
 If `TAGS` is omitted, the default is `[EMA]`. Tags must be nonempty strings and
-**cannot** contain semicolons. The deposit command reads the tags from the config 
-at deposit time, but they can be modified manually in the atlas preview before uploading.
+**cannot** contain semicolons. The tags are captured from the config when the RT
+alignment run is created; changing them later requires a new alignment run. They
+can also be modified manually in the atlas preview before uploading.
 
 The `GDRIVE.root_folder_id` parameter is pre-set to the ID of the shared
 `JGI_Metabolomics_Projects` folder. The summary, alignment, and deposit stages each 
@@ -332,15 +340,15 @@ status, dates, number of selected peaks, and output directory.
    is what determines the values (compound/chromatography/polarity/adduct(s)/peak(s))
    that will be deposited to the centralized atlas.
 3. If a suitable peak was missed, choose its **Adduct** and an EIC **RT peak**, then
-   click **Add**. The manual peak uses that MS1 file, initial
+   click **Add peak**. The manual peak uses that MS1 file, initial
    bounds of +/- 0.1 min (lower bound no less than zero), and the same
    closest-MS2 rule. Review its selection and spectra. Manual peaks belong to
    the draft run they were added in and remain available to later runs.
 4. Enter analyst notes, which are recorded into the reviewable summaries and appended
    to the identification notes (in the input csv) when the atlas rows are deposited. 
-5. Use **Previous**, **Next**, or the compound dropdown to move between compounds.
+5. Use **◀ Prev**, **Next**, or the compound dropdown to move between compounds.
    A navigation action saves decisions and notes to the database. Click
-   **Save & Exit** when finished with the GUI. Reopen the notebook and GUI to resume the
+   **Save & exit** when finished with the GUI. Reopen the notebook and GUI to resume the
    draft from its saved checkpoint (remember, it's still a draft and editable until
    the summary cell has been run).
 
@@ -381,10 +389,11 @@ within each chromatography/polarity/compound/source/adduct group. `GUI Peak Num`
 preserves the original GUI peak number for reference. Summary generation does
 not renumber database peaks, it happens on the fly each time.
 
-Before creating outputs, the summary compares selected adducts for candidate
+Before creating outputs, the summary checks selected adducts for candidate
 isomers within each chromatography and polarity. Compounds are isomers
 when their InChIKeys share the first block or any of their theoretical target
-m/z values (including unselected adducts) are within 5 ppm.
+m/z values (including unselected adducts) are within 5 ppm. The summary stops with an error when candidate isomers
+share no selected adduct; extra adducts on one isomer only produce a warning.
 
 The summary also warns when RTs of selected adduct differ by more than 5%
 within a compound/chromatography/polarity, or when the median RT of all selected
@@ -448,7 +457,7 @@ below).
 
 `DRY_RUN = True` creates deposit K in
 `annotation_run_<N>/rt_alignment_<M>/deposit_<K>/` and, by default, uploads it
-to Drive for review. **Nothing is deposited**. All content comes from the project
+to Drive for review (set `UPLOAD_ATLAS_AND_MSMS_DEPOSIT_PREVIEW_TO_GDRIVE = False` to skip). **Nothing is deposited**. All content comes from the project
 database (aligned peaks, structures, the annotation run's notes, input annotation
 notes, the alignment run's tags, and the selected peaks' MS2 scans). After a dry run,
 two output files will be available for review:
@@ -515,7 +524,9 @@ not change (the deposit refuses changed files).
 The atlas deposit checks that the `complete_atlas` worksheet header matches
 the expected schema. Rows with duplicate `(label, inchi_key, adduct, chromatography, polarity)`
 identities are warned about and skipped, including duplicates in the input, or
-set `FORCE_ADD = True` and rerun the parameters cell to append them anyway. The entire
+set `FORCE_ADD = True` and rerun the parameters cell to append them anyway.
+`FORCE_ADD = True` also imports MS/MS spectra whose InChIKey/adduct pair already
+exists in the main database. The entire
 data portion is then sorted by `rt_peak`. Append and sort are separate requests. If
 sorting fails or an append response is lost, inspect the sheet before retrying
 to avoid duplicate rows. Confirm the new rows and values in the sheet.

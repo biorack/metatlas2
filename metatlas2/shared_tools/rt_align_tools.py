@@ -390,7 +390,6 @@ def _composite_peak_rts(
 
 def _build_models_for_df(
     df: pd.DataFrame,
-    min_observations: int,
     min_compounds: int,
     compounds_used: list[str] | None = None,
 ) -> dict[str, dict] | None:
@@ -399,9 +398,6 @@ def _build_models_for_df(
     Args:
         df:               Per-compound DataFrame with ``atlas_rt_peak`` and
                           ``exp_rt_peak`` columns.
-        min_observations: Minimum number of files a compound must appear in
-                          (only used for composite DataFrames; pass 1 for
-                          per-file DataFrames).
         min_compounds:    Minimum number of compounds required to fit a model.
         compounds_used:   Optional list of compound UIDs to attach to each
                           model dict.
@@ -746,7 +742,6 @@ def build_rt_alignment_model(
     logger.info("Building RT alignment model from experimental data and atlas...")
     exclude_inchikeys = set(rt_align_obj.rt_alignment_params.get('exclude_inchikeys', []))
     rt_align_settings = rt_align_obj.rt_alignment_params
-    min_obs   = rt_align_settings.get('min_observations_per_compound', 1)
     min_comps = rt_align_settings.get('min_compounds_for_modeling', 2)
 
     ms1_df = rt_align_obj.experimental_data.ms1_df
@@ -783,7 +778,7 @@ def build_rt_alignment_model(
             logger.warning(f"  {fname}: only {len(df)} compound(s) — skipping model fit (need ≥{min_comps}).")
             per_file_models[fname] = None
             continue
-        models = _build_models_for_df(df, min_obs, min_comps)
+        models = _build_models_for_df(df, min_comps)
         if models is not None:
             for mt, m in models.items():
                 X = df['atlas_rt_peak'].values
@@ -813,7 +808,7 @@ def build_rt_alignment_model(
             logger.warning(f"  Composite '{mode}': only {len(df)} compound(s) — skipping model fit.")
             composite_models[mode] = None
             continue
-        models = _build_models_for_df(df, min_obs, min_comps)
+        models = _build_models_for_df(df, min_comps)
         if models is not None:
             X = df['atlas_rt_peak'].values
             for mt, m in models.items():

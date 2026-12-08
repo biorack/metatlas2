@@ -8,6 +8,19 @@ import os
 from pathlib import Path
 
 
+def default_export_dir() -> Path:
+    """Folder for exports written when no output path is given.
+
+    On NERSC this is ``$HOME``. In portable mode (Docker or Apptainer, where
+    ``METATLAS2_PORTABLE=true``) only ``$METATLAS_DATA_DIR`` is guaranteed to be
+    visible on the host, so exports go to ``$METATLAS_DATA_DIR/exports``.
+    """
+    data_dir = os.environ.get("METATLAS_DATA_DIR")
+    if os.environ.get("METATLAS2_PORTABLE") == "true" and data_dir:
+        return Path(data_dir) / "exports"
+    return Path.home()
+
+
 def get_project_db_path(project_name: str) -> str:
     """Derive the project database path from ``project_name`` alone.
 

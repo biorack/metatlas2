@@ -33,7 +33,6 @@ RT_ALIGNMENT:
       exclude_lcmsruns:
         - NEG
       use_existing_rt_alignment: true
-      remove_unided_compounds: false
       only_keep_data_in_feature: true
       atlas_extra_time: 0.0
       ms1_min_peak_intensity: 0
@@ -42,7 +41,6 @@ RT_ALIGNMENT:
       apply_model_to_min_max: true
       model_type: polynomial
       rt_peak_source: median
-      min_observations_per_compound: 1
       min_compounds_for_modeling: 2
       r2_threshold: 0.5
       exclude_inchikeys:

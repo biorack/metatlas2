@@ -1,101 +1,72 @@
 # Adding Atlases to the Database
 
-`add_atlases_to_db.py` reads atlas tables from TSV/CSV files (described in a YAML config), validates them, and writes them as reference atlases to the central metatlas DuckDB database. These reference atlases are the starting point for RT alignment and targeted analysis workflows.
+`metatlas2.sh add-atlases` reads atlas tables from TSV/CSV files (listed in a YAML config), validates them, and writes them as input atlases to the central metatlas DuckDB database.
 
-This command remains available for other database consumers and workflows. The
-tag-based `analysis.yaml` workflow selects input compounds from the shared
-master atlas Google Sheet and creates its own main-database atlas snapshot
-during project setup; it no longer accepts these atlas UIDs directly. Add or
-update sheet rows and their tags to make entries available to that workflow.
+Most analyses do not need this step. In an `analysis.yaml`, each `ATLAS` section selects its atlas in one of two ways:
+
+- `tags`: rows from the shared master atlas Google Sheet are selected by tag, and project setup creates (or reuses) the atlas record in the main database. Edit the sheet rows and their tags (see [update_centralized_atlas_tags.md](update_centralized_atlas_tags.md)) to change what is selected. Tags work on NERSC only.
+- `uid`: an atlas that already exists in the main database is used directly. Use `add-atlases` to create such an atlas for a custom compound list that is not in the sheet, or off NERSC, where tags are not available (see [portable_mode.md](portable_mode.md#atlases-use-uids-not-tags)).
 
 ---
 
 ## Prerequisites
 
-Complete the one-time environment setup described in [initial_setup.md](initial_setup.md) before running this script. The main metatlas database must also already exist and be populated with compounds — run `add_compounds_to_db.py` first (see [add_compounds_to_db.md](add_compounds_to_db.md)). Each atlas input file (TSV or CSV) must contain at minimum the required columns described [below](#atlas-input-file-format).
+Complete the one-time environment setup described in [initial_setup.md](initial_setup.md) before running this command. Compounds referenced by InChIKey should already be in the main database (see [add_compounds_to_db.md](add_compounds_to_db.md)); use `--custom` for rows whose InChIKey is not in the database. Each atlas input file (TSV or CSV) must contain at minimum the required columns described [below](#atlas-input-file-format).
 
 ---
 
 ## Command-line usage
 
 ```bash
-metatlas2.sh add-atlases --config_path /path/to/create_atlases.yaml
+metatlas2.sh add-atlases --config_path create_atlases.yaml
 ```
 
 For analyst-defined compounds without database InChIKeys, add `--custom`:
 
 ```bash
-metatlas2.sh add-atlases --config_path /path/to/create_atlases.yaml --custom
+metatlas2.sh add-atlases --config_path create_atlases.yaml --custom
 ```
 
-The `metatlas2.sh` wrapper runs the command inside a Shifter (NERSC) or Docker (local) container. Shifter auto-mounts all NERSC GPFS filesystems read-write, so the script can write to `metatlas.duckdb`.
+The `metatlas2.sh` wrapper runs the command inside a container: Shifter on NERSC, Docker or Apptainer elsewhere. On NERSC, `--config_path` is an ordinary path (absolute, or relative to your current directory). Off NERSC, only `$METATLAS_DATA_DIR` is visible to the container: put the config file in `$METATLAS_DATA_DIR/configs/` and pass only its name (`--config_path create_atlases.yaml`), and give every atlas file it lists as an absolute path inside `$METATLAS_DATA_DIR`. See [portable_mode.md](portable_mode.md#config-files-are-passed-by-name).
+
+The log is written to `$METATLAS_DATA_DIR/logs/add_atlases_to_db.log` and echoed to stdout.
 
 ### Arguments
 
 | Argument | Required | Default | Description |
 |---|---|---|---|
-| `--config_path` | Yes | — | Path to the atlas YAML config file (e.g. `configs/create_atlases.yaml`). |
+| `--config_path` | Yes | — | Path to the atlas YAML config file (see [below](#config-file-create_atlasesyaml); example: `configs/example_configs/atlases/jgi_production_atlases.yaml`). |
 | `--custom` | No | Off | Allow atlas rows without a database-matching InChIKey. Rows with recognized keys continue to reference their existing compounds; missing or unrecognized keys are stored as unique custom compounds with blank InChIKeys. |
-
-### Related subcommands
-
-| Subcommand | Description |
-|---|---|
-| `add-atlases` | Add reference atlases from TSV/CSV files to the main database (this document). |
-| `add-msms-refs` | Add MS/MS reference spectra from `.jsonl` files to the main database. See `configs/example_configs/msms/` for an example config. |
-| `get-atlases fetch` | Fetch and export atlas data from the main database by UID. |
-| `get-atlases query` | Query the main database for atlases matching filter criteria. |
 
 ---
 
 ## Config file: `create_atlases.yaml`
 
-The config file has a single top-level section: `ATLASES`.
+The config file has a single top-level section, `ATLASES`, nested four levels deep:
 
 ```yaml
 ATLASES:
-  <CHROMATOGRAPHY>:          # HILICZ, C18
-    <POLARITY>:              # POS, NEG
-      <ANALYSIS_TYPE>:       # QC, ISTD, EMA, or any label you define
-        path: /path/to/atlas_table.tsv
-        name: Human-readable atlas name
-        desc: Human-readable short description of the atlas
+  <CHROMATOGRAPHY>:          # e.g. HILICZ, C18
+    <POLARITY>:              # POS or NEG
+      <ATLAS_CATEGORY>:      # QC, ISTD or REF
+        <ATLAS_NAME>:        # short free-text name, e.g. QCv7, ISTDsEtc, EMA
+          path: /path/to/atlas_table.tsv
+          desc: Human-readable short description of the atlas
 ```
-
-### `ATLASES` structure
-
-Each atlas is identified by three keys that form a hierarchy:
 
 | Level | Key | Description |
 |---|---|---|
-| 1 | Chromatography | The LC method (e.g. `HILICZ`, `C18`). Must match the labels used in `analysis.yaml`. |
+| 1 | Chromatography | The LC method (e.g. `HILICZ`, `C18`). Should match the chromatography keys used in `analysis.yaml`. |
 | 2 | Polarity | `POS` (positive ion mode) or `NEG` (negative ion mode). |
-| 3 | Analysis type | The role of the atlas (e.g. `QC` for quality-control compounds used in RT alignment, `ISTD` for internal standards, `EMA` for experimental metabolite atlas compounds). |
+| 3 | Atlas category | Must be `QC` (RT-alignment compounds), `ISTD` (internal standards) or `REF` (target/reference compounds such as EMA); case-insensitive. Any other value is an error. |
+| 4 | Atlas name | Short free-text name stored as the atlas name (e.g. `QCv7`, `EMA`). Several names can sit under one category. |
 
-Each atlas entry has three fields:
+Each atlas entry has two fields:
 
 | Field | Required | Description |
 |---|---|---|
-| `path` | Yes* | Absolute path to the atlas TSV/CSV file. A bare value or null is skipped silently. |
-| `name` | Yes* | Human-readable atlas name stored in the database. |
-| `desc` | Yes* | Short description stored in the database. |
-
-\* These fields must be present in the YAML but can be left empty (null). Entries with an empty `path` are skipped.
-
-Multiple atlases of the same analysis type can be listed as a YAML list under the same key:
-
-```yaml
-ATLASES:
-  HILICZ:
-    POS:
-      EMA:
-        - path: /data/atlases/HILICZ/HILICZ_EMA_POS_batch1.tsv
-          name: HILICZ EMA Atlas Positive Batch 1
-          desc: EMA compounds batch 1
-        - path: /data/atlases/HILICZ/HILICZ_EMA_POS_batch2.tsv
-          name: HILICZ EMA Atlas Positive Batch 2
-          desc: EMA compounds batch 2
-```
+| `path` | Yes (key must be present) | Absolute path to the atlas TSV/CSV file. If the value is empty (null), the entry is skipped. |
+| `desc` | No | Short description stored in the database. |
 
 ### Example
 
@@ -104,25 +75,25 @@ ATLASES:
   HILICZ:
     POS:
       QC:
-        path: /data/atlases/HILICZ/HILICZ_QC_POS.tsv
-        name: Default HILICZ QC Atlas Positive
-        desc: JGI QC compounds used for RT alignment
+        QCv7:
+          path: /data/atlases/HILICZ/HILICZ_QCv7_POS.tsv
+          desc: JGI QC compounds used for RT alignment
       ISTD:
-        path: /data/atlases/HILICZ/HILICZ_ISTD_POS.tsv
-        name: Default HILICZ ISTD Atlas Positive
-        desc: JGI internal standard compounds
-      EMA:
-        path: /data/atlases/HILICZ/HILICZ_EMA_POS.tsv
-        name: Default HILICZ EMA Atlas Positive
-        desc: JGI experimental metabolite compounds
+        ISTDsEtc:
+          path: /data/atlases/HILICZ/HILICZ_ISTD_POS.tsv
+          desc: JGI internal standard compounds
+      REF:
+        EMA:
+          path: /data/atlases/HILICZ/HILICZ_EMA_POS.tsv
+          desc: JGI experimental metabolite compounds
+        NLDM:
+          path: /data/atlases/HILICZ/HILICZ_NLDM_POS.tsv
+          desc: Second reference atlas, same category
     NEG:
       QC:
-        path:       # empty — skipped
-        name:
-        desc:
+        QCv7:
+          path:       # empty — skipped
 ```
-
-> **Tip:** The `uid` values assigned to atlases after creation are printed in the log output and can be used by database consumers that accept atlas UIDs. The tagged `analysis.yaml` workflow instead resolves tagged rows from the shared master atlas sheet at project setup.
 
 ---
 
@@ -176,36 +147,77 @@ These are stored in the database if present but are not required for validation:
 
 ---
 
-## What the script does
+## What the command does
 
-1. Loads and validates the config file (`NewAtlasesConfig.from_yaml()`).
+1. Loads and validates the config file (`NewAtlasesConfig.from_yaml()`). An invalid atlas category, a missing `path` key, or an atlas file that does not exist stops the command before any database writes.
 2. For each atlas entry with a non-empty `path`:
    a. Reads the TSV/CSV file and validates required columns.
    b. Applies default values for `rt_min`, `rt_max`, and `mz_tolerance` if absent.
    c. Constructs an `Atlas` object and validates it (checks for valid m/z and RT values, required adduct, etc.).
    d. Saves the atlas to the main DuckDB database.
-3. Logs a summary table with each atlas UID, name, and compound count.
+   If one atlas fails, the error is logged and the remaining atlases are still processed.
+3. Logs a summary line with each new atlas UID, name, and compound count.
 
 ---
 
 ## Retrieving atlas UIDs
 
-After running the script, atlas UIDs are printed in log output like:
+After running the command, atlas UIDs are printed in log output like:
 
 ```
-Created new atlas: Default HILICZ QC Atlas Positive (UID: atl-ref-qc-hilicz-pos-cdf8c6709c6e4953b75917e72e851130) - 42 compounds
+Created new atlas: QCv7 (UID: atlas-ipt-hilicz-pos-qc-qcv7-<user>-<yyyymmdd>-<32 hex characters>) - 42 compounds
 ```
 
-These UIDs are available to tools and workflows that consume atlas UIDs
-directly. The regular tagged `analysis.yaml` workflow does not use them; it
-creates/reuses its input atlas records from master-sheet tags during project
-setup.
+Put the UID in an analysis config as `ATLAS: {uid: <atlas-uid>}`. To find UIDs later, use `get-atlases query` ([below](#looking-up-atlases-and-database-tables)).
+
+---
+
+## Related subcommands
+
+### `add-msms-refs`: add MS/MS reference spectra
+
+```bash
+metatlas2.sh add-msms-refs --config_path msms_refs.yaml
+```
+
+The config lists one or more tab-separated metatlas `.tab` exports (example: `configs/example_configs/msms/jgi_production_msms_refs.yaml`):
+
+```yaml
+MSMS_REFS:
+  - path: /path/to/msms_refs.tab
+    database_filter: metatlas   # optional: import only rows whose `database` column matches
+```
+
+Each file is read by column name: `database`, `id`, `name`, `spectrum`, `precursor_mz`, `polarity`, `adduct`, `fragmentation_method`, `collision_energy`, `instrument`, `instrument_type`, `formula`, `exact_mass`, `inchi_key`, `inchi`, `smiles` (`id` is stored as `ref_id`, `exact_mass` as `mono_isotopic_molecular_weight`; empty or `\N` means missing). `spectrum` is a list-of-lists literal, `[[mz, ...], [intensity, ...]]`. Fragments at or above `precursor_mz + 2.5` are dropped, and rows with an empty or unparsable spectrum are skipped. A missing source file is logged and skipped. The log is written to `$METATLAS_DATA_DIR/logs/add_msms_refs_to_db.log`.
+
+### Looking up atlases and database tables
+
+```bash
+# List atlases in the main DB (all filters optional, case-insensitive partial matches)
+metatlas2.sh get-atlases query --chromatography HILICZ --polarity POS --atlas_category QC
+
+# Export atlases by UID to CSV
+metatlas2.sh get-atlases fetch --atlas_uids UID1,UID2 --output_path /path/to/output_dir
+
+# Export a whole main-DB table to CSV
+metatlas2.sh get-db-table --table-name atlases --output_path /path/to/atlases.csv
+```
+
+| Command | Argument | Description |
+|---|---|---|
+| `get-atlases query` | `--chromatography`, `--polarity`, `--atlas_category`, `--atlas_name`, `--created_by` | Optional filters. Prints UID, name, chromatography, polarity, category, creator and date for each matching atlas. |
+| `get-atlases fetch` | `--atlas_uids` (required) | Comma-separated atlas UIDs. |
+| | `--output_path` | A `.csv` file (one UID), a comma-separated list of files (one per UID), or a directory (writes `<uid>.csv`). Default: `$HOME/<uid>.csv` (off NERSC: `$METATLAS_DATA_DIR/exports/<uid>.csv`). |
+| `get-db-table` | `--table-name` (required) | Table to export; an unknown name lists the available tables. |
+| | `--output_path` | Destination CSV. Default: `$HOME/<table_name>_export.csv` (off NERSC: `$METATLAS_DATA_DIR/exports/`). |
+| all three | `--database_path` | Use a different DuckDB file instead of the main DB under `$METATLAS_DATA_DIR`. |
+
+Off NERSC, an `--output_path` must be an absolute path inside `$METATLAS_DATA_DIR`; without one, files go to `$METATLAS_DATA_DIR/exports/`.
 
 ---
 
 ## Notes
 
-- Only atlases with a non-empty `path` are processed; entries with null paths are silently skipped. This allows the config template to remain the same and accommodate all atlas inputs.
-- If an atlas file is listed in the config but the file cannot be found, an error is raised immediately during config validation (before any database writes occur).
-- By design, re-running the script with the same config will create new atlases with new UIDs. There is no deduplication of atlases — only compounds are deduplicated.
-- All atlases created by this script are assigned `atlas_stage = "INPUT"` and `analysis_name = "MAIN"` in the database.
+- Only atlases with a non-empty `path` are processed; entries with null paths are skipped. This lets one config template cover all atlas inputs.
+- By design, re-running the command with the same config creates new atlases with new UIDs. Atlases are not deduplicated; only compounds are.
+- All atlases created by this command are stored with `atlas_stage = "INPUT"`.

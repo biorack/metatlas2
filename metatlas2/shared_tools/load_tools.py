@@ -358,14 +358,12 @@ def _validate_rt_alignment_params(params: dict[str, Any], location: str) -> dict
     params['include_lcmsruns'] = list(params['include_lcmsruns']) if params.get('include_lcmsruns') else DEFAULT_INCLUDE_LCMSRUNS_RT_ALIGNMENT
     params['exclude_lcmsruns'] = list(params['exclude_lcmsruns']) if params.get('exclude_lcmsruns') else []
     params['use_existing_rt_alignment'] = bool(params.get('use_existing_rt_alignment', False))
-    params['remove_unided_compounds'] = bool(params.get('remove_unided_compounds', False))
     params['only_keep_data_in_feature'] = bool(params.get('only_keep_data_in_feature', True))
     params['atlas_extra_time'] = float(params.get('atlas_extra_time', 2.0))
     params['ms1_min_peak_intensity'] = float(params.get('ms1_min_peak_intensity', 0.0))
     params['ms1_min_num_points'] = int(params.get('ms1_min_num_points', 0))
     params['ms1_mz_tolerance_ppm'] = float(params.get('ms1_mz_tolerance_ppm', 5.0))
     params['apply_model_to_min_max'] = bool(params.get('apply_model_to_min_max', True))
-    params['min_observations_per_compound'] = int(params.get('min_observations_per_compound', 1))
     params['min_compounds_for_modeling'] = int(params.get('min_compounds_for_modeling', 2))
     params['r2_threshold'] = float(params.get('r2_threshold', 0.5))
     params['exclude_inchikeys'] = list(params['exclude_inchikeys']) if params.get('exclude_inchikeys') else []

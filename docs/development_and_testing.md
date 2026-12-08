@@ -10,7 +10,7 @@ This document covers the metatlas2 test suite, how to run and extend it, and how
 2. **Try the change end to end**:
    - Off NERSC: `metatlas2.sh --sandbox` builds a fresh DB and runs the whole targeted workflow
      (setup → RT alignment → auto-ID → GUI → summary) on the sandbox dataset, with your clone
-     mounted live. See [portable_mode.md](portable_mode.md#sandbox-develop-and-test-changes).
+     mounted live. See [sandbox_development.md](sandbox_development.md).
    - On NERSC: use the `metatlas2 (dev - local repo)` kernel, or `metatlas2.sh --dev ...`.
 3. **If the sandbox h5 data must change** (new runs, or atlas windows outside the current
    subset), publish a new package with `sandbox/prepare_sandbox_data_package.sh` on NERSC and
@@ -136,11 +136,14 @@ Tests for `metatlas2.sh add-compounds` (`add_compounds_to_db.py`):
 |---|---|
 | `test_add_compounds_creates_main_database` | Running add-compounds creates the main DuckDB file |
 | `test_add_compounds_persists_compounds_to_db` | Compounds from the CSV are queryable from the database |
-| `test_add_compounds_accepts_csv_and_uses_supplied_structures` | A CSV is imported directly without PubChem lookup when structure columns are present |
+| `test_add_compounds_enriches_csv_with_supplied_structures` | Supplied structures are retained while missing metadata is enriched |
+| `test_add_compounds_preserves_existing_database_with_legacy_input` | A legacy `compound_name`-only CSV is used as the label and existing records are left unchanged |
 | `test_add_compounds_looks_up_structures_when_a_column_is_absent` | PubChem lookup runs when an InChI or SMILES column is absent |
 | `test_add_compounds_correct_compound_count` | Exact compound count matches the input CSV |
 | `test_add_compounds_idempotent_on_rerun` | Running twice does not duplicate rows |
+| `test_add_compounds_missing_csv_raises` | A non-existent input path raises an error |
 | `test_add_compounds_rejects_yaml_input` | YAML configs are no longer accepted by add-compounds |
+| `test_add_compounds_rejects_csv_missing_required_columns` | Required columns are validated before the database is created or overwritten |
 
 ### `TestAddAtlases`
 

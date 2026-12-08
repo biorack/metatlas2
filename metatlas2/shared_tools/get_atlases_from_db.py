@@ -29,7 +29,7 @@ def _parse_csv_values(raw_value: str) -> list[str]:
 def _resolve_output_paths(atlas_uids: list[str], output_path: str | None) -> list[Path]:
     """Resolve output CSV paths for each atlas UID."""
     if not output_path:
-        return [Path.home() / f"{uid}.csv" for uid in atlas_uids]
+        return [pth.default_export_dir() / f"{uid}.csv" for uid in atlas_uids]
 
     # Comma-separated explicit output file paths.
     if "," in output_path:

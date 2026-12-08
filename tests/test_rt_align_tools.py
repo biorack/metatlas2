@@ -54,7 +54,6 @@ from conftest import (
 # ---------------------------------------------------------------------------
 
 DEFAULT_RT_PARAMS = {
-    "min_observations_per_compound": 1,
     "min_compounds_for_modeling": 2,
     "r2_threshold": 0.5,
     "apply_model_to_min_max": True,

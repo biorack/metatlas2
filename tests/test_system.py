@@ -239,14 +239,12 @@ def _write_analysis_yaml(path: Path) -> Path:
               exclude_lcmsruns:
                 - NEG
               use_existing_rt_alignment: false
-              remove_unided_compounds: false
               only_keep_data_in_feature: true
               atlas_extra_time: 2.0
               ms1_min_peak_intensity: 0
               ms1_min_num_points: 0
               ms1_mz_tolerance_ppm: 5.0
               apply_model_to_min_max: true
-              min_observations_per_compound: 1
               min_compounds_for_modeling: 2
               r2_threshold: 0.5
               exclude_inchikeys: []

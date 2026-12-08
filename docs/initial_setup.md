@@ -2,6 +2,8 @@
 
 Complete these steps **once** on any new NERSC account before running any metatlas2 workflow (adding compounds, adding atlases, or running a targeted analysis).
 
+Not on NERSC? Use [portable_laptop.md](portable_laptop.md) (Docker) or [portable_hpc.md](portable_hpc.md) (Dori and other HPC, Apptainer) instead.
+
 ---
 
 ## New analyst setup (NERSC)
@@ -28,9 +30,9 @@ The metatlas2 Jupyter kernels must be registered in your personal account before
 install_kernels.sh
 ```
 
-This registers the `metatlas2` (latest image) and `metatlas2-dev` (local source) Jupyter kernels in your `~/.local/share/jupyter/kernels/` directory. Run this once, and again whenever a new image version is released and you want to pin a specific tag.
+This registers the `metatlas2` (latest image) and `metatlas2-dev` (latest image + the shared repository source at `/global/cfs/cdirs/metatlas/tools/metatlas2`) Jupyter kernels in your `~/.local/share/jupyter/kernels/` directory. Run this once. To also register a kernel pinned to a specific image tag, run `install_kernels.sh --tag <tag>` (e.g. `--tag sha-a1b2c3d`); `metatlas2.sh --image <tag> ...` does this automatically the first time it is used with a new tag.
 
-> **Note:** `install_kernels.sh` requires `METATLAS_DATA_DIR` to be set (step 2) and `jupyter` to be available. On NERSC, `jupyter` is available in the default Python environment — no module load is needed.
+> **Note:** `install_kernels.sh` requires `METATLAS_DATA_DIR` to be set (step 1) and `jupyter` to be available. On NERSC, `jupyter` is available in the default Python environment — no module load is needed.
 
 ### 3. Access JupyterHub
 
@@ -45,7 +47,7 @@ Curation notebooks are opened and run in NERSC JupyterHub:
 You can now run any metatlas2 workflow. See the relevant doc for each command:
 
 - [add_compounds_to_db.md](add_compounds_to_db.md) — add compounds to the main database (Note: DO NOT use unless you have run a validated reference standard on the JGI instruments)
-- [add_atlases_to_db.md](add_atlases_to_db.md) — add reference atlases to the main database
+- [add_atlases_to_db.md](add_atlases_to_db.md) — add custom atlases to the main database (selected by UID)
 - [run_targeted_analysis.md](run_targeted_analysis.md) — run the full targeted analysis workflow
 - [manual_curation_and_summary.md](manual_curation_and_summary.md) — curate identifications and export results
 
@@ -55,7 +57,7 @@ You can now run any metatlas2 workflow. See the relevant doc for each command:
 
 Note: STOP HERE if you are not the owner of the metatlas2 GitHub repository.
 
-Run these steps once on behalf of all analysts. Requires credentials to pull the private container image.
+Run these steps once on behalf of all analysts. The container image (`ghcr.io/biorack/metatlas2`) is public, so pulling it needs no registry login.
 
 ### 1. Clone the repository to a shared location
 
@@ -65,11 +67,10 @@ chgrp -R <shared_group> /global/cfs/cdirs/metatlas/tools/metatlas2
 chmod -R g+rX /global/cfs/cdirs/metatlas/tools/metatlas2
 ```
 
-### 2. Authenticate and pull the container image
+### 2. Pull the container image
 
 ```bash
-shifterimg login ghcr.io   # enter GitHub username + classic PAT with read:packages scope
-shifterimg pull ghcr.io/biorack/metatlas2:latest
+shifterimg pull docker:ghcr.io/biorack/metatlas2:latest
 ```
 
 ### 3. Register a cron job to keep the image current

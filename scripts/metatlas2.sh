@@ -1,32 +1,41 @@
 #!/bin/bash
 # Host-side wrapper: runs metatlas2 repo commands inside a container.
-# Supports both Shifter (NERSC/HPC) and Docker (local/other HPC) runtimes,
-# detected automatically via PATH lookup.
+# Supports Shifter (NERSC), Docker (laptops, workstations) and Apptainer/Singularity
+# (Dori and other HPC systems), detected automatically via PATH lookup.
 #
 # Usage:
-#   metatlas2 [--image TAG] [--dev] run    --config FILE --project NAME ...
-#   metatlas2 [--image TAG] [--dev] submit --config FILE --project NAME ...
-#   metatlas2 [--image TAG] [--dev] jupyter [--port PORT] [--config_path FILE]
-#   metatlas2 [--image TAG] [--dev] add-compounds --input_csv FILE [--overwrite_db]
-#   metatlas2 [--image TAG] [--dev] add-atlases --config_path FILE [--custom]
-#   metatlas2 [--image TAG] [--dev] add-msms-refs --config_path FILE
-#   metatlas2 [--image TAG] [--dev] standards-annotation --config_path FILE
-#   metatlas2 [--image TAG] [--dev] get-atlases fetch --atlas_uids UID1,UID2 [--output_path PATH]
-#   metatlas2 [--image TAG] [--dev] get-atlases query [--chromatography X] [--polarity X] [--analysis_type X] [--analysis_name X] [--created_by X]
-#   metatlas2 [--image TAG] [--dev] get-db-table --table-name NAME [--output_path PATH] [--database_path PATH]
-#   metatlas2 [--image TAG] [--dev] update-tags {add|remove|retag} --input-csv FILE
-#   metatlas2 [--image TAG] [--dev] update-tags retrieve
-#   metatlas2 [--image TAG] [--dev] convert-raw convert {jgi|egsb} [--dry_run] [--max_workers N]
-#   metatlas2 [--image TAG] [--dev] convert-raw convert-file PATH.raw
-#   metatlas2 [--image TAG] [--dev] lims-sync [--dry_run] [--skip_file_tables] ...
-#   metatlas2 [--image TAG] [--dev] untargeted run [--config FILE] [--dry_run] [--direct_input P1,P2] ...
-#   metatlas2 [--image TAG] [--dev] untargeted status [--print_recent N] [--direct_input P1,P2]
-#   metatlas2 [--image TAG] [--dev] untargeted mirror-raw --mode {hard|soft} --direct_input P1,P2
-#   metatlas2 [--image TAG] --sandbox
+#   metatlas2.sh [--image TAG] [--dev] run    --config FILE --project NAME [--rt-align-num N] [--analysis-num N] ...
+#   metatlas2.sh [--image TAG] [--dev] submit --config FILE --project NAME [--rt-align-num N] [--analysis-num N] ...  (NERSC only)
+#   metatlas2.sh [--port PORT] jupyter                                    (Docker / Apptainer only)
+#   metatlas2.sh [--image TAG] [--dev] add-compounds --input_csv FILE [--overwrite_db]
+#   metatlas2.sh [--image TAG] [--dev] add-atlases --config_path FILE [--custom]
+#   metatlas2.sh [--image TAG] [--dev] add-msms-refs --config_path FILE
+#   metatlas2.sh [--image TAG] [--dev] standards-annotation --config_path FILE
+#   metatlas2.sh [--image TAG] [--dev] get-atlases fetch --atlas_uids UID1,UID2 [--output_path PATH] [--database_path PATH]
+#   metatlas2.sh [--image TAG] [--dev] get-atlases query [--chromatography X] [--polarity X] [--atlas_category X] [--atlas_name X] [--created_by X] [--database_path PATH]
+#   metatlas2.sh [--image TAG] [--dev] get-db-table --table-name NAME [--output_path PATH] [--database_path PATH]
+#   metatlas2.sh [--image TAG] [--dev] update-tags {add|remove|retag} --input-csv FILE   (NERSC only)
+#   metatlas2.sh [--image TAG] [--dev] update-tags retrieve                              (NERSC only)
+#   metatlas2.sh [--image TAG] [--dev] convert-raw convert {jgi|egsb} [--dry_run] [--max_workers N] ...  (NERSC only)
+#   metatlas2.sh [--image TAG] [--dev] convert-raw convert-file PATH.raw                 (NERSC only)
+#   metatlas2.sh [--image TAG] [--dev] lims-sync [--dry_run] [--skip_file_tables] ...
+#   metatlas2.sh [--image TAG] [--dev] untargeted run [--config FILE] [--dry_run] [--direct_input P1,P2] ...
+#   metatlas2.sh [--image TAG] [--dev] untargeted status [--print_recent N] [--direct_input P1,P2]
+#   metatlas2.sh [--image TAG] [--dev] untargeted mirror-raw --mode {hard|soft} --direct_input P1,P2
+#   metatlas2.sh [--image TAG] [--dev] untargeted write-config FILE
+#   metatlas2.sh [--image TAG] --sandbox                                   (Docker only)
+#
+#   Wrapper flags (--image, --dev, --sandbox, --skip-db-update, --port) may appear
+#   anywhere on the command line; they are removed before the rest is forwarded.
+#
+#   Portable mode (Docker / Apptainer): FILE (run/untargeted --config, --config_path,
+#   --input_csv, untargeted write-config) is a file name in $METATLAS_DATA_DIR/configs
+#   (or a path relative to it), not a path. On NERSC, FILE is an ordinary path.
 #
 # Flags (consumed by this script, not forwarded to Python):
 #   --image TAG   Use a specific image tag instead of the default (latest).
 #                 Overrides the METATLAS2_IMAGE_TAG environment variable.
+#                 In portable mode only allowed with --sandbox.
 #   --dev         Mount the local repository source over the installed package,
 #                 so edits to the working tree take effect immediately.
 #   --sandbox     Developer sandbox (Docker only): download the sandbox data package
@@ -35,31 +44,37 @@
 #                 mounted (implies --dev). Refuses to start on 'main' or a
 #                 detached HEAD; create a feature branch first.
 #   --skip-db-update
-#                 Docker only: do not download the main DB from Zenodo, even if a
-#                 newer version is published (keeps local add-atlases changes).
+#                 Portable mode only: do not download the main DB from Zenodo, even
+#                 if a newer version is published (keeps local add-atlases changes).
 #   --port PORT   JupyterLab port for the 'jupyter' subcommand (default: 8889).
 #                 Can also be set via METATLAS2_JUPYTER_PORT env var.
 #
-# Runtime detection (automatic, no flag needed):
-#   - If 'shifter' is found on PATH, Shifter is used (NERSC/Perlmutter).
-#   - Otherwise, if 'docker' is found on PATH, Docker is used.
-#   - If neither is found, the script exits with an error.
+# Runtime detection (automatic; override with METATLAS2_RUNTIME=shifter|docker|apptainer):
+#   1. 'shifter' on PATH   -> Shifter (NERSC/Perlmutter)
+#   2. 'docker' on PATH    -> Docker (portable mode)
+#   3. 'apptainer' or 'singularity' on PATH -> Apptainer (portable mode, e.g. Dori)
 #
-# Docker (portable mode, off NERSC) has two branches:
-#   - local (default): your own .h5 files and config under $METATLAS_DATA_DIR,
-#     always on the 'latest' image (--image is rejected). On first run (or when
-#     ZENODO_MAIN_DB_DOI changes) the main DuckDB is downloaded from Zenodo into
+# Portable mode (Docker or Apptainer, i.e. off NERSC):
+#   - Your own .h5 files and config under $METATLAS_DATA_DIR, always on the
+#     'latest' image. On first run (or when ZENODO_MAIN_DB_DOI changes) the main
+#     DuckDB is downloaded from Zenodo into
 #     $METATLAS_DATA_DIR/databases/main_db/metatlas.duckdb (see --skip-db-update).
-#     Atlas 'tags' are not supported off NERSC; use add-atlases + 'uid'.
-#   - sandbox (--sandbox): see above. The sandbox data package is published with
-#     sandbox/prepare_sandbox_data_package.sh (on NERSC), which updates
-#     ZENODO_SANDBOX_DATA_DOI below.
+#     Atlas 'tags' are not supported; use add-atlases + 'uid'.
+#   - Apptainer keeps a converted copy of the image in
+#     $METATLAS_DATA_DIR/.apptainer/ and refreshes it when 'latest' changes.
+#   - sandbox (--sandbox, Docker only): see above. The sandbox data package is
+#     published with sandbox/prepare_sandbox_data_package.sh (on NERSC), which
+#     updates ZENODO_SANDBOX_DATA_DOI below.
 #   To publish a new main DB version, run scripts/upload_main_db_to_zenodo.sh on
-#   NERSC and update ZENODO_MAIN_DB_DOI below.
+#   NERSC; it updates ZENODO_MAIN_DB_DOI below.
+#
+# Note: keep this script compatible with bash 3.2 (the macOS /bin/bash). In
+# particular, expand arrays that may be empty as ${ARR[@]+"${ARR[@]}"}, because
+# bash < 4.4 treats an empty array as unbound under 'set -u'.
 
 set -euo pipefail
 
-ZENODO_MAIN_DB_DOI="https://doi.org/10.5281/zenodo.22968291"
+ZENODO_MAIN_DB_DOI="https://doi.org/10.5281/zenodo.24984802"
 ZENODO_SANDBOX_DATA_DOI="https://doi.org/10.5281/zenodo.24517305"
 
 IMAGE_REPO="ghcr.io/biorack/metatlas2"
@@ -72,11 +87,14 @@ JUPYTER_PORT="${METATLAS2_JUPYTER_PORT:-8889}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PASSTHROUGH_ARGS=()
+SUB_ARGS=()
 
 # ---------------------------------------------------------------------------
 # Helpers (defined once, shared by every runtime / subcommand)
 # ---------------------------------------------------------------------------
 die() { printf '%s\n' "$@" >&2; exit 1; }
+
+usage() { sed -n '2,/^set -euo pipefail/p' "${BASH_SOURCE[0]}" | sed '$d' | sed -E 's/^# ?//'; }
 
 # _parse_arg --key ARGS...  -> value of "--key VAL" or "--key=VAL" (empty if absent)
 _parse_arg() {
@@ -101,21 +119,17 @@ _has_flag() {
 # _py_str VAL -> Python literal: None if VAL is empty, else 'VAL'
 _py_str() { if [[ -n "$1" ]]; then echo "'$1'"; else echo "None"; fi; }
 
-# _stamp_stale STAMP_FILE DOI -> success if stamp is missing or differs from DOI
+# _stamp_stale STAMP_FILE VALUE -> success if stamp is missing or differs from VALUE
 _stamp_stale() {
     [[ ! -f "$1" ]] || [[ "$(cat "$1" 2>/dev/null || echo unknown)" != "$2" ]]
 }
 
-# _zenodo_get DIR DOI [FOLLOW_UP_CMD] -> download a Zenodo record into DIR via the image
-_zenodo_get() {
-    docker run --rm \
-        --user "$(id -u):$(id -g)" \
-        -e HOME=/tmp \
-        --entrypoint /bin/bash \
-        -v "$1:/data" \
-        -w /data \
-        "${IMAGE_FULL}" \
-        -c "/app/.venv/bin/zenodo_get -d '$2'${3:+ && $3}"
+# _set_sub_args -> SUB_ARGS = PASSTHROUGH_ARGS without the subcommand (bash 3.2 safe)
+_set_sub_args() {
+    SUB_ARGS=()
+    if [[ -n "${PASSTHROUGH_ARGS[1]+set}" ]]; then
+        SUB_ARGS=("${PASSTHROUGH_ARGS[@]:1}")
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -123,43 +137,67 @@ _zenodo_get() {
 # ---------------------------------------------------------------------------
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --image)        IMAGE_TAG="$2"; shift 2 ;;
+        --image)        [[ $# -ge 2 ]] || die "Error: --image needs a tag."; IMAGE_TAG="$2"; shift 2 ;;
         --image=*)      IMAGE_TAG="${1#*=}"; shift ;;
         --dev)          DEV_MODE=true; shift ;;
         --sandbox)      SANDBOX_MODE=true; shift ;;
         --skip-db-update) SKIP_DB_UPDATE=true; shift ;;
-        --port)         JUPYTER_PORT="$2"; shift 2 ;;
+        --port)         [[ $# -ge 2 ]] || die "Error: --port needs a number."; JUPYTER_PORT="$2"; shift 2 ;;
         --port=*)       JUPYTER_PORT="${1#*=}"; shift ;;
         *)              PASSTHROUGH_ARGS+=("$1"); shift ;;
     esac
 done
 
 SUBCOMMAND="${PASSTHROUGH_ARGS[0]:-}"
-SUB_ARGS=("${PASSTHROUGH_ARGS[@]:1}")
+_set_sub_args
 IMAGE_FULL="${IMAGE_REPO}:${IMAGE_TAG}"
 MODE="prod"; [[ "${DEV_MODE}" == "true" ]] && MODE="dev"
 
-# Runtime detection: shifter (NERSC) takes priority, then docker.
-if command -v shifter &>/dev/null; then
-    RUNTIME="shifter"
-elif command -v docker &>/dev/null; then
-    RUNTIME="docker"
-else
-    die "Error: neither 'shifter' nor 'docker' found on PATH." \
-        "Install Docker (https://docs.docker.com/get-docker/) or run on a system with Shifter."
+if [[ "${SANDBOX_MODE}" != "true" ]]; then
+    case "${SUBCOMMAND}" in
+        ""|-h|--help|help) usage; exit 0 ;;
+    esac
 fi
 
 # ---------------------------------------------------------------------------
-# Docker image policy and sandbox setup
+# Runtime detection: shifter (NERSC), then docker, then apptainer/singularity.
 # ---------------------------------------------------------------------------
-if [[ "${RUNTIME}" == "docker" && "${SANDBOX_MODE}" != "true" && "${IMAGE_TAG}" != "latest" ]]; then
-    die "Error: --image is only supported with --sandbox when running with Docker." \
+APPTAINER_BIN=""
+if [[ -n "${METATLAS2_RUNTIME:-}" ]]; then
+    RUNTIME="${METATLAS2_RUNTIME}"
+    case "${RUNTIME}" in
+        shifter|docker) command -v "${RUNTIME}" &>/dev/null || die "Error: METATLAS2_RUNTIME=${RUNTIME}, but '${RUNTIME}' is not on PATH." ;;
+        apptainer|singularity) RUNTIME="apptainer" ;;
+        *) die "Error: METATLAS2_RUNTIME must be shifter, docker or apptainer (got '${RUNTIME}')." ;;
+    esac
+elif command -v shifter &>/dev/null; then
+    RUNTIME="shifter"
+elif command -v docker &>/dev/null; then
+    RUNTIME="docker"
+elif command -v apptainer &>/dev/null || command -v singularity &>/dev/null; then
+    RUNTIME="apptainer"
+else
+    die "Error: no container runtime found (looked for shifter, docker, apptainer, singularity)." \
+        "On a laptop, install Docker (https://docs.docker.com/get-docker/)." \
+        "On an HPC system, ask its administrators whether Apptainer is available."
+fi
+if [[ "${RUNTIME}" == "apptainer" ]]; then
+    APPTAINER_BIN="$(command -v apptainer || command -v singularity || true)"
+    [[ -n "${APPTAINER_BIN}" ]] || die "Error: METATLAS2_RUNTIME=apptainer, but neither 'apptainer' nor 'singularity' is on PATH."
+fi
+PORTABLE=true; [[ "${RUNTIME}" == "shifter" ]] && PORTABLE=false
+
+# ---------------------------------------------------------------------------
+# Portable image policy and sandbox setup
+# ---------------------------------------------------------------------------
+if [[ "${PORTABLE}" == "true" && "${SANDBOX_MODE}" != "true" && "${IMAGE_TAG}" != "latest" ]]; then
+    die "Error: --image is only supported with --sandbox off NERSC." \
         "Local (non-NERSC) runs always use the latest image."
 fi
 
 if [[ "${SANDBOX_MODE}" == "true" ]]; then
     [[ "${RUNTIME}" == "docker" ]] || die \
-        "Error: --sandbox requires Docker (it is for developing off NERSC)." \
+        "Error: --sandbox requires Docker (it is for developing on your own machine)." \
         "On NERSC, use the 'metatlas2 (dev - local repo)' kernel instead."
     [[ -z "${SUBCOMMAND}" ]] || die "Error: --sandbox does not take a subcommand (got '${SUBCOMMAND}')."
 
@@ -184,26 +222,8 @@ if [[ "${SANDBOX_MODE}" == "true" ]]; then
     echo "         sandbox/prepare_sandbox_data_package.sh (on NERSC)."
     echo ""
 
-    if [[ ! -d "${SANDBOX_DIR}/raw_data" ]] || _stamp_stale "${SANDBOX_STAMP}" "${ZENODO_SANDBOX_DATA_DOI}"; then
-        echo "Downloading sandbox data package from Zenodo..."
-        rm -rf "${SANDBOX_DIR}"
-        mkdir -p "${SANDBOX_DIR}"
-        _zenodo_get "${SANDBOX_DIR}" "${ZENODO_SANDBOX_DATA_DOI}" \
-            "tar -xzf metatlas2-sandbox-data.tar.gz --strip-components=1 && rm metatlas2-sandbox-data.tar.gz"
-        echo "${ZENODO_SANDBOX_DATA_DOI}" > "${SANDBOX_STAMP}"
-    fi
-
-    echo "Resetting sandbox database and outputs..."
-    rm -rf "${SANDBOX_DIR}/databases/main_db" "${SANDBOX_DIR}/projects" "${SANDBOX_DIR}/configs" "${SANDBOX_DIR}/logs"
-    mkdir -p "${SANDBOX_DIR}/databases/modelseed_db"
-    cp "${REPO_DIR}/sandbox/inputs/modelseed.tsv" "${SANDBOX_DIR}/databases/modelseed_db/modelseed.tsv"
-
-    # Fresh copy of the workflow notebook, pointed at the kernel registered below.
-    KERNEL_NAME="metatlas2"; [[ "${IMAGE_TAG}" == "latest" ]] || KERNEL_NAME="metatlas2-${IMAGE_TAG}"
-    sed "s/\"name\": \"metatlas2\"/\"name\": \"${KERNEL_NAME}\"/" \
-        "${REPO_DIR}/sandbox/sandbox_workflow.ipynb" > "${SANDBOX_DIR}/sandbox_workflow.ipynb"
-
-    # Continue as 'metatlas2.sh --dev jupyter' on the sandbox data dir.
+    # Continue as 'metatlas2.sh --dev jupyter' on the sandbox data dir. The
+    # package download and reset happen below, once the image is available.
     export METATLAS_DATA_DIR="${SANDBOX_DIR}"
     DEV_MODE=true
     MODE="dev"
@@ -218,16 +238,22 @@ fi
 # ---------------------------------------------------------------------------
 [[ -n "${METATLAS_DATA_DIR:-}" ]] || die \
     "Error: METATLAS_DATA_DIR is not set." \
-    "Add 'export METATLAS_DATA_DIR=/path/to/data' to ~/.bashrc (or ~/.bash_profile on macOS) and re-source it."
+    "Add 'export METATLAS_DATA_DIR=/path/to/data' to ~/.bashrc (or ~/.zshrc on macOS) and re-source it."
+METATLAS_DATA_DIR="${METATLAS_DATA_DIR%/}"
+if [[ "${PORTABLE}" == "true" && ! -d "${METATLAS_DATA_DIR}" ]]; then
+    mkdir -p "${METATLAS_DATA_DIR}" || die "Error: cannot create METATLAS_DATA_DIR (${METATLAS_DATA_DIR})."
+fi
 
 if [[ "${SUBCOMMAND}" == "jupyter" && "${RUNTIME}" == "shifter" ]]; then
-    die "Error: 'jupyter' is only supported in Docker mode." \
+    die "Error: 'jupyter' is only supported off NERSC (Docker or Apptainer)." \
         "On NERSC, use JupyterHub directly to open curation notebooks."
 fi
-if [[ "${SUBCOMMAND}" == "submit" && "${RUNTIME}" == "docker" ]]; then
-    die "Error: 'submit' (SLURM/sbatch) is only supported on NERSC/Shifter systems."
+if [[ "${SUBCOMMAND}" == "submit" && "${PORTABLE}" == "true" ]]; then
+    die "Error: 'submit' is only supported on NERSC." \
+        "On Dori or another Slurm cluster, put 'metatlas2.sh run ...' in your own sbatch script" \
+        "(see docs/portable_hpc.md)."
 fi
-if [[ "${SUBCOMMAND}" == "update-tags" && "${RUNTIME}" == "docker" ]]; then
+if [[ "${SUBCOMMAND}" == "update-tags" && "${PORTABLE}" == "true" ]]; then
     die "Error: 'update-tags' edits the centralized atlas sheet, which is only available on NERSC."
 fi
 
@@ -236,51 +262,143 @@ PYTHONPATH_VALUE="/app"
 [[ "${DEV_MODE}" == "true" ]] && PYTHONPATH_VALUE="${REPO_DIR}:/app"
 
 # ---------------------------------------------------------------------------
-# Docker only: locate and absolutize standards config files (including Jupyter);
-# add a read-only mount if it lives outside $METATLAS_DATA_DIR.
+# Portable mode only: input files given on the command line (configs, CSVs) must
+# be in $METATLAS_DATA_DIR/configs and are passed by name (or by a path relative
+# to that folder). The container sees only $METATLAS_DATA_DIR, so the name is
+# rewritten to the absolute path, which is the same inside and outside.
 # ---------------------------------------------------------------------------
-EXTRA_CONFIG_MOUNT=""
-if [[ "${RUNTIME}" == "docker" ]]; then
-    IS_STANDARDS=false
+if [[ "${PORTABLE}" == "true" ]]; then
+    CONFIG_DIR="${METATLAS_DATA_DIR}/configs"
+    CONFIG_FLAG="" CONFIG_MUST_EXIST=true
     case "${SUBCOMMAND}" in
-        standards-annotation|jupyter) IS_STANDARDS=true ;;
+        run)                                             CONFIG_FLAG="--config" ;;
+        standards-annotation|add-atlases|add-msms-refs)  CONFIG_FLAG="--config_path" ;;
+        add-compounds)                                   CONFIG_FLAG="--input_csv" ;;
+        untargeted)
+            if [[ "${SUB_ARGS[0]:-}" == "write-config" ]]; then
+                CONFIG_FLAG="write-config"; CONFIG_MUST_EXIST=false   # positional output file
+            else
+                CONFIG_FLAG="--config"
+            fi
+            ;;
     esac
 
-    CONFIG_PATH="" CONFIG_IDX="" CONFIG_INLINE=false
-    for i in "${!PASSTHROUGH_ARGS[@]}"; do
-        arg="${PASSTHROUGH_ARGS[$i]}"
-        if [[ "${arg}" == "--config" || ( "${IS_STANDARDS}" == "true" && "${arg}" == "--config_path" ) ]]; then
-            CONFIG_PATH="${PASSTHROUGH_ARGS[$i+1]:-}"; CONFIG_IDX=$((i+1)); break
-        elif [[ "${IS_STANDARDS}" == "true" && "${arg}" == --config_path=* ]]; then
-            CONFIG_PATH="${arg#*=}"; CONFIG_IDX=$i; CONFIG_INLINE=true; break
-        fi
-    done
-
-    if [[ -n "${CONFIG_PATH}" ]]; then
-        if config_dir="$(cd "$(dirname "${CONFIG_PATH}")" 2>/dev/null && pwd)"; then
-            CONFIG_ABS="${config_dir}/$(basename "${CONFIG_PATH}")"
-        else
-            CONFIG_ABS="${CONFIG_PATH}"
-        fi
-        if [[ "${IS_STANDARDS}" == "true" ]]; then
-            if [[ "${CONFIG_INLINE}" == "true" ]]; then
-                PASSTHROUGH_ARGS[CONFIG_IDX]="--config_path=${CONFIG_ABS}"
-            else
-                PASSTHROUGH_ARGS[CONFIG_IDX]="${CONFIG_ABS}"
+    if [[ -n "${CONFIG_FLAG}" ]]; then
+        i=0
+        while [[ ${i} -lt ${#PASSTHROUGH_ARGS[@]} ]]; do
+            arg="${PASSTHROUGH_ARGS[$i]}"
+            CONFIG_IDX=""
+            if [[ ${i} -gt 0 && "${arg}" == "${CONFIG_FLAG}" ]]; then
+                CONFIG_IDX=$((i+1)); CONFIG_NAME="${PASSTHROUGH_ARGS[$CONFIG_IDX]:-}"; CONFIG_PREFIX=""
+            elif [[ ${i} -gt 0 && "${arg}" == "${CONFIG_FLAG}="* ]]; then
+                CONFIG_IDX=${i}; CONFIG_NAME="${arg#*=}"; CONFIG_PREFIX="${CONFIG_FLAG}="
             fi
-        fi
-        DATA_ABS="$(cd "${METATLAS_DATA_DIR}" && pwd)"
-        if [[ "${CONFIG_ABS}" != "${DATA_ABS}" && "${CONFIG_ABS}" != "${DATA_ABS}/"* ]]; then
-            EXTRA_CONFIG_MOUNT="$(dirname "${CONFIG_ABS}")"
-            echo "Note: config file is outside \$METATLAS_DATA_DIR; adding read-only mount for ${EXTRA_CONFIG_MOUNT}"
-        fi
-        SUB_ARGS=("${PASSTHROUGH_ARGS[@]:1}")
-    fi
+            i=$((i+1))
+            [[ -n "${CONFIG_IDX}" ]] || continue
 
+            [[ -n "${CONFIG_NAME}" ]] || die "Error: ${CONFIG_FLAG} needs a file name."
+            if [[ "${CONFIG_NAME}" == /* || "/${CONFIG_NAME}/" == */../* ]]; then
+                die "Error: off NERSC, ${CONFIG_FLAG} takes a file name in \$METATLAS_DATA_DIR/configs, not a path (got '${CONFIG_NAME}')." \
+                    "Move the file to ${CONFIG_DIR}/ and pass only its name, e.g. ${CONFIG_FLAG} $(basename "${CONFIG_NAME}")"
+            fi
+            CONFIG_ABS="${CONFIG_DIR}/${CONFIG_NAME}"
+            if [[ "${CONFIG_MUST_EXIST}" == "true" ]]; then
+                [[ -f "${CONFIG_ABS}" ]] || die "Error: ${CONFIG_ABS} not found." \
+                    "Off NERSC, put the file in ${CONFIG_DIR}/ and pass only its name to ${CONFIG_FLAG}."
+            else
+                mkdir -p "$(dirname "${CONFIG_ABS}")"
+            fi
+            PASSTHROUGH_ARGS[CONFIG_IDX]="${CONFIG_PREFIX}${CONFIG_ABS}"
+            break
+        done
+        _set_sub_args
+    fi
 fi
 
 # ---------------------------------------------------------------------------
-# Runtime-specific argument arrays
+# Apptainer: keep a converted copy of the image (SIF) in the data dir and
+# refresh it when the registry's copy of the tag changes.
+# ---------------------------------------------------------------------------
+# _registry_digest -> digest of IMAGE_FULL in the registry (fails if offline)
+_registry_digest() {
+    local token
+    token="$(curl -fsS --max-time 20 "https://ghcr.io/token?scope=repository:${IMAGE_REPO#ghcr.io/}:pull" \
+        | sed -E 's/.*"token" *: *"([^"]+)".*/\1/')" || return 1
+    [[ -n "${token}" ]] || return 1
+    curl -fsSI --max-time 20 \
+        -H "Authorization: Bearer ${token}" \
+        -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json" \
+        "https://ghcr.io/v2/${IMAGE_REPO#ghcr.io/}/manifests/${IMAGE_TAG}" \
+        | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { print $2 }'
+}
+
+_prepare_apptainer_image() {
+    local sif_dir="${METATLAS_DATA_DIR}/.apptainer"
+    SIF_PATH="${sif_dir}/metatlas2_${IMAGE_TAG}.sif"
+    local stamp="${SIF_PATH}.digest" digest="" tmp
+    mkdir -p "${sif_dir}"
+    # Keep Apptainer's layer cache out of $HOME, which is often small on HPC systems.
+    export APPTAINER_CACHEDIR="${APPTAINER_CACHEDIR:-${sif_dir}/cache}"
+    export SINGULARITY_CACHEDIR="${SINGULARITY_CACHEDIR:-${APPTAINER_CACHEDIR}}"
+
+    digest="$(_registry_digest 2>/dev/null || true)"
+    if [[ -z "${digest}" ]]; then
+        if [[ -f "${SIF_PATH}" ]]; then
+            echo "Warning: could not check ${IMAGE_FULL} in the registry (offline?); using ${SIF_PATH}." >&2
+            return 0
+        fi
+        echo "Warning: could not read the registry digest of ${IMAGE_FULL}; pulling by tag." >&2
+    elif [[ -f "${SIF_PATH}" ]] && ! _stamp_stale "${stamp}" "${digest}"; then
+        return 0
+    fi
+
+    echo "Converting ${IMAGE_FULL} to an Apptainer image (first run or new image; this takes a few minutes)..."
+    tmp="${SIF_PATH}.tmp.$$"
+    # shellcheck disable=SC2064
+    trap "rm -f '${tmp}'" EXIT
+    local ref="docker://${IMAGE_FULL}"
+    [[ -z "${digest}" ]] || ref="docker://${IMAGE_REPO}@${digest}"
+    if ! "${APPTAINER_BIN}" pull --force "${tmp}" "${ref}" >&2; then
+        [[ -f "${SIF_PATH}" ]] || die "Error: could not pull ${IMAGE_FULL} and no local copy exists."
+        echo "Warning: could not pull ${IMAGE_FULL}; using ${SIF_PATH}." >&2
+        rm -f "${tmp}"
+        return 0
+    fi
+    mv -f "${tmp}" "${SIF_PATH}"
+    trap - EXIT
+    if [[ -n "${digest}" ]]; then echo "${digest}" > "${stamp}"; else rm -f "${stamp}"; fi
+    echo "Apptainer image ready: ${SIF_PATH}"
+}
+
+# _ctr_env NAME VALUE -> pass NAME=VALUE into Apptainer containers. Apptainer
+# forwards APPTAINERENV_* even with --cleanenv, and values may contain commas.
+_ctr_env() {
+    if [[ "$(basename "${APPTAINER_BIN}")" == "singularity" ]]; then
+        export "SINGULARITYENV_$1=$2"
+    else
+        export "APPTAINERENV_$1=$2"
+    fi
+}
+
+# _zenodo_get DIR DOI [FOLLOW_UP_CMD] -> download a Zenodo record into DIR via the image
+_zenodo_get() {
+    local cmd="/app/.venv/bin/zenodo_get -d '$2'${3:+ && $3}"
+    if [[ "${RUNTIME}" == "docker" ]]; then
+        docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            --entrypoint /bin/bash \
+            -v "$1:/data" \
+            -w /data \
+            "${IMAGE_FULL}" \
+            -c "${cmd}"
+    else
+        "${APPTAINER_BIN}" exec --cleanenv --bind "$1:/data" --pwd /data "${SIF_PATH}" /bin/bash -c "${cmd}"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Runtime-specific setup
 # ---------------------------------------------------------------------------
 if [[ "${RUNTIME}" == "shifter" ]]; then
     # Shifter (NERSC/Perlmutter): global filesystems are auto-mounted.
@@ -302,17 +420,39 @@ if [[ "${RUNTIME}" == "shifter" ]]; then
         fi
     fi
 else
-    # Docker (portable mode). Always run the current image: 'docker run' would
-    # otherwise reuse a stale cached copy of the tag.
-    if ! docker pull -q "${IMAGE_FULL}" >/dev/null; then
-        docker image inspect "${IMAGE_FULL}" &>/dev/null \
-            || die "Error: could not pull ${IMAGE_FULL} and no local copy exists."
-        echo "Warning: could not pull ${IMAGE_FULL}; using the cached local copy." >&2
+    # Portable mode. Always run the current image: a cached copy of the tag may be stale.
+    if [[ "${RUNTIME}" == "docker" ]]; then
+        if ! docker pull -q "${IMAGE_FULL}" >/dev/null; then
+            docker image inspect "${IMAGE_FULL}" &>/dev/null \
+                || die "Error: could not pull ${IMAGE_FULL} and no local copy exists."
+            echo "Warning: could not pull ${IMAGE_FULL}; using the cached local copy." >&2
+        fi
+    else
+        _prepare_apptainer_image
     fi
 
-    # Local branch: make sure the main DuckDB is present and current. The sandbox
-    # builds its own DB from scratch in the workflow notebook.
-    if [[ "${SANDBOX_MODE}" != "true" ]]; then
+    if [[ "${SANDBOX_MODE}" == "true" ]]; then
+        if [[ ! -d "${SANDBOX_DIR}/raw_data" ]] || _stamp_stale "${SANDBOX_STAMP}" "${ZENODO_SANDBOX_DATA_DOI}"; then
+            echo "Downloading sandbox data package from Zenodo..."
+            rm -rf "${SANDBOX_DIR}"
+            mkdir -p "${SANDBOX_DIR}"
+            _zenodo_get "${SANDBOX_DIR}" "${ZENODO_SANDBOX_DATA_DOI}" \
+                "tar -xzf metatlas2-sandbox-data.tar.gz --strip-components=1 && rm metatlas2-sandbox-data.tar.gz"
+            echo "${ZENODO_SANDBOX_DATA_DOI}" > "${SANDBOX_STAMP}"
+        fi
+
+        echo "Resetting sandbox database and outputs..."
+        rm -rf "${SANDBOX_DIR}/databases/main_db" "${SANDBOX_DIR}/projects" "${SANDBOX_DIR}/configs" "${SANDBOX_DIR}/logs"
+        mkdir -p "${SANDBOX_DIR}/databases/modelseed_db"
+        cp "${REPO_DIR}/sandbox/inputs/modelseed.tsv" "${SANDBOX_DIR}/databases/modelseed_db/modelseed.tsv"
+
+        # Fresh copy of the workflow notebook, pointed at the kernel registered by 'jupyter'.
+        KERNEL_NAME="metatlas2"; [[ "${IMAGE_TAG}" == "latest" ]] || KERNEL_NAME="metatlas2-${IMAGE_TAG}"
+        sed "s/\"name\": \"metatlas2\"/\"name\": \"${KERNEL_NAME}\"/" \
+            "${REPO_DIR}/sandbox/sandbox_workflow.ipynb" > "${SANDBOX_DIR}/sandbox_workflow.ipynb"
+    else
+        # Local runs: make sure the main DuckDB is present and current. The
+        # sandbox builds its own DB from scratch in the workflow notebook.
         MAIN_DB_DIR="${METATLAS_DATA_DIR}/databases/main_db"
         MAIN_DB_PATH="${MAIN_DB_DIR}/metatlas.duckdb"
 
@@ -342,51 +482,88 @@ else
         fi
     fi
 
-    DOCKER_ARGS=(
-        "--rm"
-        "-e" "METATLAS2_IMAGE_TAG=${IMAGE_TAG}"
-        "-e" "METATLAS2_PORTABLE=true"
-        "-e" "METATLAS_DATA_DIR=${METATLAS_DATA_DIR}"
-        "-e" "HOME=${HOME}"
-        "-e" "USER=${USER:-$(id -un)}"
-        "-e" "PYTHONPATH=${PYTHONPATH_VALUE}"
-        "-e" "NUMBA_CACHE_DIR=${METATLAS_DATA_DIR}/.numba_cache"
-        "-e" "MPLCONFIGDIR=${METATLAS_DATA_DIR}/.matplotlib_cache"
-        "-v" "${METATLAS_DATA_DIR}:${METATLAS_DATA_DIR}"
-        "--user" "$(id -u):$(id -g)"
-    )
-    # Forward JUPYTERHUB_SERVICE_PREFIX only when set (i.e. on JupyterHub).
-    [[ -n "${JUPYTERHUB_SERVICE_PREFIX:-}" ]] && \
-        DOCKER_ARGS+=("-e" "JUPYTERHUB_SERVICE_PREFIX=${JUPYTERHUB_SERVICE_PREFIX}")
-    # Config directory outside $METATLAS_DATA_DIR.
-    [[ -n "${EXTRA_CONFIG_MOUNT}" ]] && \
-        DOCKER_ARGS+=("-v" "${EXTRA_CONFIG_MOUNT}:${EXTRA_CONFIG_MOUNT}:ro")
-    # rclone config (Google Drive upload on non-NERSC systems).
-    [[ -d "${HOME}/.config/rclone" ]] && \
-        DOCKER_ARGS+=("-v" "${HOME}/.config/rclone:${HOME}/.config/rclone:ro")
-    if [[ "${DEV_MODE}" == "true" ]]; then
-        DOCKER_ARGS+=("-v" "${REPO_DIR}:${REPO_DIR}:ro" "-e" "METATLAS2_REPO_DIR=${REPO_DIR}")
-        echo "Dev mode enabled: using local repo at ${REPO_DIR}"
+    if [[ "${RUNTIME}" == "docker" ]]; then
+        DOCKER_ARGS=(
+            "--rm"
+            "-e" "METATLAS2_IMAGE_TAG=${IMAGE_TAG}"
+            "-e" "METATLAS2_PORTABLE=true"
+            "-e" "METATLAS_DATA_DIR=${METATLAS_DATA_DIR}"
+            "-e" "HOME=${HOME}"
+            "-e" "USER=${USER:-$(id -un)}"
+            "-e" "PYTHONPATH=${PYTHONPATH_VALUE}"
+            "-e" "NUMBA_CACHE_DIR=${METATLAS_DATA_DIR}/.numba_cache"
+            "-e" "MPLCONFIGDIR=${METATLAS_DATA_DIR}/.matplotlib_cache"
+            "-v" "${METATLAS_DATA_DIR}:${METATLAS_DATA_DIR}"
+            # Not the image's WORKDIR (/app): python -c/-m put the working directory
+            # first on sys.path, which would shadow the --dev repo mount.
+            "-w" "${METATLAS_DATA_DIR}"
+            "--user" "$(id -u):$(id -g)"
+        )
+        # Forward JUPYTERHUB_SERVICE_PREFIX only when set (i.e. on JupyterHub).
+        [[ -n "${JUPYTERHUB_SERVICE_PREFIX:-}" ]] && \
+            DOCKER_ARGS+=("-e" "JUPYTERHUB_SERVICE_PREFIX=${JUPYTERHUB_SERVICE_PREFIX}")
+        # rclone config (Google Drive upload on non-NERSC systems).
+        [[ -d "${HOME}/.config/rclone" ]] && \
+            DOCKER_ARGS+=("-v" "${HOME}/.config/rclone:${HOME}/.config/rclone:ro")
+        if [[ "${DEV_MODE}" == "true" ]]; then
+            DOCKER_ARGS+=("-v" "${REPO_DIR}:${REPO_DIR}:ro" "-e" "METATLAS2_REPO_DIR=${REPO_DIR}")
+            echo "Dev mode enabled: using local repo at ${REPO_DIR}"
+        fi
+    else
+        # Apptainer runs as you and binds $HOME (so ~/.config/rclone works)
+        # automatically. --cleanenv keeps host Python/conda variables out.
+        APPTAINER_ARGS=("--cleanenv" "--bind" "${METATLAS_DATA_DIR}:${METATLAS_DATA_DIR}")
+        _ctr_env METATLAS2_IMAGE_TAG "${IMAGE_TAG}"
+        _ctr_env METATLAS2_PORTABLE true
+        _ctr_env METATLAS_DATA_DIR "${METATLAS_DATA_DIR}"
+        _ctr_env USER "${USER:-$(id -un)}"
+        _ctr_env PYTHONPATH "${PYTHONPATH_VALUE}"
+        _ctr_env NUMBA_CACHE_DIR "${METATLAS_DATA_DIR}/.numba_cache"
+        _ctr_env MPLCONFIGDIR "${METATLAS_DATA_DIR}/.matplotlib_cache"
+        _ctr_env LANG "C.UTF-8"
+        # $HOME is mounted: don't let packages in ~/.local shadow the image's.
+        _ctr_env PYTHONNOUSERSITE 1
+        if [[ "${DEV_MODE}" == "true" ]]; then
+            APPTAINER_ARGS+=("--bind" "${REPO_DIR}:${REPO_DIR}:ro")
+            _ctr_env METATLAS2_REPO_DIR "${REPO_DIR}"
+            echo "Dev mode enabled: using local repo at ${REPO_DIR}"
+        fi
     fi
 fi
 
-# run_in_container CMD... — run CMD with the image's default entrypoint
+# run_in_container EXECUTABLE ARGS... — run EXECUTABLE (a path inside the image)
 run_in_container() {
-    if [[ "${RUNTIME}" == "shifter" ]]; then
-        shifter "${SHIFTER_ARGS[@]}" "$@"
-    else
-        docker run "${DOCKER_ARGS[@]}" "${IMAGE_FULL}" "$@"
+    local exe="$1"; shift
+    case "${RUNTIME}" in
+        shifter)   shifter "${SHIFTER_ARGS[@]}" "${exe}" "$@" ;;
+        docker)    docker run "${DOCKER_ARGS[@]}" --entrypoint "${exe}" "${IMAGE_FULL}" "$@" ;;
+        apptainer) "${APPTAINER_BIN}" exec "${APPTAINER_ARGS[@]}" "${SIF_PATH}" "${exe}" "$@" ;;
+    esac
+}
+
+# _docker_resources_note — on Docker, say how much memory/CPU the containers get.
+_docker_resources_note() {
+    local info mem_bytes ncpu mem_gib
+    info="$(docker info --format '{{.MemTotal}} {{.NCPU}}' 2>/dev/null || true)"
+    mem_bytes="${info%% *}"; ncpu="${info##* }"
+    [[ "${mem_bytes}" =~ ^[0-9]+$ && "${ncpu}" =~ ^[0-9]+$ ]] || return 0
+    mem_gib=$(( mem_bytes / 1073741824 ))
+    echo "Docker resources: ${mem_gib} GiB memory, ${ncpu} CPUs."
+    if [[ ${mem_gib} -lt 8 ]]; then
+        echo "Warning: Docker can use only ${mem_gib} GiB of memory; large projects may be killed." >&2
+        echo "         Raise it in Docker Desktop > Settings > Resources (16 GiB or more recommended)." >&2
     fi
 }
 
 # ---------------------------------------------------------------------------
 # Python call builders for the lightweight "routine" subcommands
 # ---------------------------------------------------------------------------
-_arg() { _parse_arg "$1" "${SUB_ARGS[@]}"; }   # value of --key in SUB_ARGS
-_opt() { _py_str "$(_arg "$1")"; }             # same, as a Python literal (None if empty)
+_arg() { _parse_arg "$1" ${SUB_ARGS[@]+"${SUB_ARGS[@]}"}; }   # value of --key in SUB_ARGS
+_opt() { _py_str "$(_arg "$1")"; }                             # same, as a Python literal (None if empty)
+_sub_has_flag() { _has_flag "$1" ${SUB_ARGS[@]+"${SUB_ARGS[@]}"}; }
 
 build_py_call() {
-    local cfg timestamp ow
+    local cfg ow custom
     case "${SUBCOMMAND}" in
         standards-annotation)
             cfg="$(_arg --config_path)"
@@ -396,12 +573,12 @@ build_py_call() {
             cfg="$(_arg --input_csv)"
             [[ -n "${cfg}" ]] || die "Error: add-compounds requires --input_csv FILE."
             ow="False"
-            if _has_flag --overwrite_db "${SUB_ARGS[@]}"; then ow="True"; fi
+            if _sub_has_flag --overwrite_db; then ow="True"; fi
             PY_CALL="from metatlas2.shared_tools.add_compounds_to_db import add_compounds_to_db; add_compounds_to_db('${cfg}', overwrite_db=${ow})"
             ;;
         add-atlases)
             custom="False"
-            if _has_flag --custom "${SUB_ARGS[@]}"; then custom="True"; fi
+            if _sub_has_flag --custom; then custom="True"; fi
             PY_CALL="from metatlas2.shared_tools.add_atlases_to_db import add_atlases_to_db; add_atlases_to_db('$(_arg --config_path)', custom=${custom})"
             ;;
         add-msms-refs)
@@ -414,7 +591,7 @@ build_py_call() {
             if [[ "${SUB_ARGS[0]:-}" == "fetch" ]]; then
                 PY_CALL="from metatlas2.shared_tools.get_atlases_from_db import get_atlases, _parse_csv_values; get_atlases(atlas_uids=_parse_csv_values('$(_arg --atlas_uids)'), output_path=$(_opt --output_path), database_path=$(_opt --database_path))"
             else
-                PY_CALL="from metatlas2.shared_tools.get_atlases_from_db import query_atlases; query_atlases(database_path=$(_opt --database_path), chromatography=$(_opt --chromatography), polarity=$(_opt --polarity), atlas_category=$(_opt --atlas_category), atlas_name_key=$(_opt --atlas_name_key), created_by=$(_opt --created_by))"
+                PY_CALL="from metatlas2.shared_tools.get_atlases_from_db import query_atlases; query_atlases(database_path=$(_opt --database_path), chromatography=$(_opt --chromatography), polarity=$(_opt --polarity), atlas_category=$(_opt --atlas_category), atlas_name=$(_opt --atlas_name), created_by=$(_opt --created_by))"
             fi
             ;;
     esac
@@ -440,29 +617,37 @@ _drain_sbatch_queue() {
     rm -f "${queue}"
 }
 
+# _free_port START -> first port >= START that nothing on this host is listening on
+_free_port() {
+    local p="$1" last=$(( $1 + 50 ))
+    while [[ ${p} -lt ${last} ]]; do
+        if ! (exec 3<>"/dev/tcp/127.0.0.1/${p}") 2>/dev/null; then
+            echo "${p}"; return 0
+        fi
+        p=$((p+1))
+    done
+    die "Error: no free port found in ${1}-$((last-1)); pass --port PORT."
+}
+
 # ---------------------------------------------------------------------------
 # Dispatch
 # ---------------------------------------------------------------------------
 case "${SUBCOMMAND}" in
     untargeted)
-        UNT_ARGS=("${SUB_ARGS[@]}")
+        UNT_ARGS=(${SUB_ARGS[@]+"${SUB_ARGS[@]}"})
         QUEUE_FILE=""
         if [[ "${SUB_ARGS[0]:-}" == "run" ]] \
-            && ! _has_flag --dry_run "${SUB_ARGS[@]}" && ! _has_flag --dry-run "${SUB_ARGS[@]}" \
+            && ! _sub_has_flag --dry_run && ! _sub_has_flag --dry-run \
             && command -v sbatch &>/dev/null; then
             QUEUE_DIR="${HOME}/.metatlas2/untargeted_sbatch_queue"
             mkdir -p "${QUEUE_DIR}"
-            QUEUE_FILE="$(mktemp "${QUEUE_DIR}/queue_XXXXXX.tsv")"
+            QUEUE_FILE="$(mktemp "${QUEUE_DIR}/queue_XXXXXX")"
             UNT_ARGS+=("--sbatch_queue_file" "${QUEUE_FILE}")
             [[ "${RUNTIME}" == "docker" ]] && DOCKER_ARGS+=("-v" "${QUEUE_DIR}:${QUEUE_DIR}")
         fi
         set +e
-        if [[ "${RUNTIME}" == "shifter" ]]; then
-            shifter "${SHIFTER_ARGS[@]}" /app/.venv/bin/python -m metatlas2.untargeted.run_untargeted_pipeline "${UNT_ARGS[@]}"
-        else
-            docker run "${DOCKER_ARGS[@]}" --entrypoint /app/.venv/bin/python "${IMAGE_FULL}" \
-                -m metatlas2.untargeted.run_untargeted_pipeline "${UNT_ARGS[@]}"
-        fi
+        run_in_container /app/.venv/bin/python -m metatlas2.untargeted.run_untargeted_pipeline \
+            ${UNT_ARGS[@]+"${UNT_ARGS[@]}"}
         UNT_RC=$?
         set -e
         # Submit queued MZmine jobs even if a later pipeline step failed.
@@ -470,57 +655,81 @@ case "${SUBCOMMAND}" in
         exit "${UNT_RC}"
         ;;
 
-    update-tags)  # Shifter only (Docker rejected above)
-        run_in_container /app/.venv/bin/python -m metatlas2.shared_tools.update_tags "${SUB_ARGS[@]}"
+    update-tags)  # Shifter only (portable mode rejected above)
+        run_in_container /app/.venv/bin/python -m metatlas2.shared_tools.update_tags \
+            ${SUB_ARGS[@]+"${SUB_ARGS[@]}"}
         ;;
 
-    jupyter)  # Docker only (Shifter rejected above)
+    jupyter)  # Portable mode only (Shifter rejected above)
         # Kernel name must match what notebook_generator.py writes into the
         # generated curation notebooks: metatlas2 for latest, else metatlas2-<tag>.
         KERNEL_NAME="metatlas2"; [[ "${IMAGE_TAG}" == "latest" ]] || KERNEL_NAME="metatlas2-${IMAGE_TAG}"
+        JUPYTER_TOKEN=""
+        JUPYTER_IP="0.0.0.0"
+        if [[ "${RUNTIME}" == "apptainer" ]]; then
+            # Apptainer shares the host network, which on an HPC system is shared
+            # with other users: use a free port and require a random token.
+            JUPYTER_PORT="$(_free_port "${JUPYTER_PORT}")"
+            JUPYTER_TOKEN="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+        fi
+        URL_PATH="${JUPYTER_DEFAULT_URL:-/lab}${JUPYTER_TOKEN:+?token=${JUPYTER_TOKEN}}"
         echo "=========================================="
-        echo "Metatlas2 JupyterLab (portable mode)"
+        echo "Metatlas2 JupyterLab (portable mode, ${RUNTIME})"
         echo "=========================================="
         echo ""
         echo "Data dir: ${METATLAS_DATA_DIR}"
         echo "Kernel:   ${KERNEL_NAME} (${IMAGE_FULL})"
         echo ""
         echo "Open your browser at:"
-        echo "   http://localhost:${JUPYTER_PORT}${JUPYTER_DEFAULT_URL:-/lab}"
+        echo "   http://localhost:${JUPYTER_PORT}${URL_PATH}"
+        if [[ "${RUNTIME}" == "apptainer" ]]; then
+            echo ""
+            echo "From your laptop, first open a tunnel (keep it open while you work):"
+            echo "   ssh -L ${JUPYTER_PORT}:$(hostname):${JUPYTER_PORT} -L 8050:$(hostname):8050 ${USER:-$(id -un)}@<login host>"
+            echo "If the curation notebook says the GUI is on a port other than 8050,"
+            echo "add -L <port>:$(hostname):<port> to that command."
+        fi
         echo ""
         echo "Press Ctrl+C to stop"
         echo "=========================================="
         echo ""
 
-        docker run --rm -it \
-            "${DOCKER_ARGS[@]}" \
-            -p "127.0.0.1:${JUPYTER_PORT}:${JUPYTER_PORT}" \
-            -p "127.0.0.1:8050-8069:8050-8069" \
-            --entrypoint /bin/bash \
-            "${IMAGE_FULL}" \
-            -c "
-                mkdir -p '${METATLAS_DATA_DIR}/.jupyter_data/kernels' \
-                && /app/.venv/bin/python -m ipykernel install \
-                    --name '${KERNEL_NAME}' \
-                    --display-name 'metatlas2 (${IMAGE_TAG})' \
-                    --prefix '${METATLAS_DATA_DIR}/.jupyter_data' \
-                && JUPYTER_DATA_DIR='${METATLAS_DATA_DIR}/.jupyter_data' \
-                   IPYTHONDIR='${METATLAS_DATA_DIR}/.ipython' \
-                   /app/.venv/bin/jupyter lab \
-                    --ip=0.0.0.0 \
-                    --port=${JUPYTER_PORT} \
-                    --no-browser \
-                    --allow-root \
-                    --IdentityProvider.token='' \
-                    --ServerApp.password='' \
-                    --ServerApp.root_dir='${METATLAS_DATA_DIR}' \
-                    --MultiKernelManager.default_kernel_name='${KERNEL_NAME}' \
-                    ${JUPYTER_DEFAULT_URL:+--ServerApp.default_url='${JUPYTER_DEFAULT_URL}'}
-            "
+        JUPYTER_CMD="
+            mkdir -p '${METATLAS_DATA_DIR}/.jupyter_data/kernels' \
+            && /app/.venv/bin/python -m ipykernel install \
+                --name '${KERNEL_NAME}' \
+                --display-name 'metatlas2 (${IMAGE_TAG})' \
+                --prefix '${METATLAS_DATA_DIR}/.jupyter_data' >/dev/null \
+            && JUPYTER_DATA_DIR='${METATLAS_DATA_DIR}/.jupyter_data' \
+               JUPYTER_CONFIG_DIR='${METATLAS_DATA_DIR}/.jupyter_config' \
+               IPYTHONDIR='${METATLAS_DATA_DIR}/.ipython' \
+               /app/.venv/bin/jupyter lab \
+                --ip=${JUPYTER_IP} \
+                --port=${JUPYTER_PORT} \
+                --ServerApp.port_retries=0 \
+                --no-browser \
+                --allow-root \
+                --IdentityProvider.token='${JUPYTER_TOKEN}' \
+                --ServerApp.password='' \
+                --ServerApp.root_dir='${METATLAS_DATA_DIR}' \
+                --MultiKernelManager.default_kernel_name='${KERNEL_NAME}' \
+                ${JUPYTER_DEFAULT_URL:+--ServerApp.default_url='${JUPYTER_DEFAULT_URL}'}
+        "
+        if [[ "${RUNTIME}" == "docker" ]]; then
+            docker run -it \
+                "${DOCKER_ARGS[@]}" \
+                -p "127.0.0.1:${JUPYTER_PORT}:${JUPYTER_PORT}" \
+                -p "127.0.0.1:8050-8069:8050-8069" \
+                --entrypoint /bin/bash \
+                "${IMAGE_FULL}" \
+                -c "${JUPYTER_CMD}"
+        else
+            run_in_container /bin/bash -c "${JUPYTER_CMD}"
+        fi
         ;;
 
-    submit)  # Shifter only (Docker rejected above)
-        TMPSCRIPT="$(mktemp /tmp/metatlas2_XXXXXX.sh)"
+    submit)  # Shifter only (portable mode rejected above)
+        TMPSCRIPT="$(mktemp /tmp/metatlas2_XXXXXX)"
         # shellcheck disable=SC2064
         trap "rm -f '${TMPSCRIPT}'" EXIT
         shifter "${SHIFTER_ARGS[@]}" --entrypoint \
@@ -538,12 +747,13 @@ case "${SUBCOMMAND}" in
         PYTHONPATH="${REPO_DIR}" \
         METATLAS2_IMAGE="docker:${IMAGE_FULL}" \
         METATLAS2_CONTAINER_PYTHONPATH="${PYTHONPATH_VALUE}" \
-            exec "${HOST_PY}" -m metatlas2.ingest.run_file_conversion "${SUB_ARGS[@]}"
+            exec "${HOST_PY}" -m metatlas2.ingest.run_file_conversion ${SUB_ARGS[@]+"${SUB_ARGS[@]}"}
         ;;
 
     lims-sync)
         # Sync raw/mzML/h5 files on disk into the LIMS file tables (runs in the container).
-        run_in_container /app/.venv/bin/python -m metatlas2.ingest.run_lims_file_sync "${SUB_ARGS[@]}"
+        run_in_container /app/.venv/bin/python -m metatlas2.ingest.run_lims_file_sync \
+            ${SUB_ARGS[@]+"${SUB_ARGS[@]}"}
         ;;
 
     add-compounds|add-atlases|add-msms-refs|get-atlases|get-db-table|standards-annotation)
@@ -553,17 +763,14 @@ case "${SUBCOMMAND}" in
         ;;
 
     *)  # main targeted pipeline
-        if [[ "${SUBCOMMAND}" == "run" ]] && ! _has_flag --log-to-stdout "${PASSTHROUGH_ARGS[@]}"; then
+        if [[ "${SUBCOMMAND}" == "run" ]] && ! _sub_has_flag --log-to-stdout; then
             echo "=-------- Launching metatlas2 container (tag=${IMAGE_TAG}, mode=${MODE}, runtime=${RUNTIME})..."
         fi
         if [[ "${RUNTIME}" == "shifter" ]]; then
             shifter "${SHIFTER_ARGS[@]}" --entrypoint "${PASSTHROUGH_ARGS[@]}"
         else
-            docker run "${DOCKER_ARGS[@]}" \
-                -p "127.0.0.1:8050-8069:8050-8069" \
-                --entrypoint /app/.venv/bin/python \
-                "${IMAGE_FULL}" \
-                -m metatlas2.targeted.run_targeted_analysis \
+            [[ "${RUNTIME}" == "docker" && "${SUBCOMMAND}" == "run" ]] && _docker_resources_note
+            run_in_container /app/.venv/bin/python -m metatlas2.targeted.run_targeted_analysis \
                 "${PASSTHROUGH_ARGS[@]}"
         fi
         ;;
