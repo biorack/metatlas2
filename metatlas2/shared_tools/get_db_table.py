@@ -59,7 +59,8 @@ def export_table_to_csv(
     Args:
         table_name:    Name of the table to export (e.g. ``"msms_refs"``).
         output_path:   Destination CSV path.  Defaults to
-                       ``$HOME/<table_name>_export.csv``.
+                       ``$HOME/<table_name>_export.csv``
+                       (``$METATLAS_DATA_DIR/exports/`` in portable mode).
         database_path: Path to the main DuckDB file.  Resolved from
                        ``METATLAS_DATA_DIR`` when ``None``.
     """
@@ -85,7 +86,7 @@ def export_table_to_csv(
             df = conn.execute(f"SELECT * FROM {table_name}").df()
 
         out = Path(output_path).expanduser() if output_path else (
-            Path.home() / f"{table_name}_export.csv"
+            pth.default_export_dir() / f"{table_name}_export.csv"
         )
         out.parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(out, index=False)
