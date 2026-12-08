@@ -4,25 +4,33 @@
 # detected automatically via PATH lookup.
 #
 # Usage:
-#   metatlas2 [--image TAG] [--dev] run    --config FILE --project NAME ...
-#   metatlas2 [--image TAG] [--dev] submit --config FILE --project NAME ...
-#   metatlas2 [--image TAG] [--dev] jupyter [--port PORT] [--config_path FILE]
-#   metatlas2 [--image TAG] [--dev] add-compounds --input_csv FILE [--overwrite_db]
-#   metatlas2 [--image TAG] [--dev] add-atlases --config_path FILE [--custom]
-#   metatlas2 [--image TAG] [--dev] add-msms-refs --config_path FILE
-#   metatlas2 [--image TAG] [--dev] standards-annotation --config_path FILE
-#   metatlas2 [--image TAG] [--dev] get-atlases fetch --atlas_uids UID1,UID2 [--output_path PATH]
-#   metatlas2 [--image TAG] [--dev] get-atlases query [--chromatography X] [--polarity X] [--analysis_type X] [--analysis_name X] [--created_by X]
-#   metatlas2 [--image TAG] [--dev] get-db-table --table-name NAME [--output_path PATH] [--database_path PATH]
-#   metatlas2 [--image TAG] [--dev] update-tags {add|remove|retag} --input-csv FILE
-#   metatlas2 [--image TAG] [--dev] update-tags retrieve
-#   metatlas2 [--image TAG] [--dev] convert-raw convert {jgi|egsb} [--dry_run] [--max_workers N]
-#   metatlas2 [--image TAG] [--dev] convert-raw convert-file PATH.raw
-#   metatlas2 [--image TAG] [--dev] lims-sync [--dry_run] [--skip_file_tables] ...
-#   metatlas2 [--image TAG] [--dev] untargeted run [--config FILE] [--dry_run] [--direct_input P1,P2] ...
-#   metatlas2 [--image TAG] [--dev] untargeted status [--print_recent N] [--direct_input P1,P2]
-#   metatlas2 [--image TAG] [--dev] untargeted mirror-raw --mode {hard|soft} --direct_input P1,P2
-#   metatlas2 [--image TAG] --sandbox
+#   metatlas2.sh [--image TAG] [--dev] run    --config FILE --project NAME [--rt-align-num N] [--analysis-num N] ...
+#   metatlas2.sh [--image TAG] [--dev] submit --config FILE --project NAME [--rt-align-num N] [--analysis-num N] ...
+#   metatlas2.sh [--port PORT] jupyter                                    (Docker only)
+#   metatlas2.sh [--image TAG] [--dev] add-compounds --input_csv FILE [--overwrite_db]
+#   metatlas2.sh [--image TAG] [--dev] add-atlases --config_path FILE [--custom]
+#   metatlas2.sh [--image TAG] [--dev] add-msms-refs --config_path FILE
+#   metatlas2.sh [--image TAG] [--dev] standards-annotation --config_path FILE
+#   metatlas2.sh [--image TAG] [--dev] get-atlases fetch --atlas_uids UID1,UID2 [--output_path PATH] [--database_path PATH]
+#   metatlas2.sh [--image TAG] [--dev] get-atlases query [--chromatography X] [--polarity X] [--atlas_category X] [--atlas_name X] [--created_by X] [--database_path PATH]
+#   metatlas2.sh [--image TAG] [--dev] get-db-table --table-name NAME [--output_path PATH] [--database_path PATH]
+#   metatlas2.sh [--image TAG] [--dev] update-tags {add|remove|retag} --input-csv FILE   (NERSC only)
+#   metatlas2.sh [--image TAG] [--dev] update-tags retrieve                              (NERSC only)
+#   metatlas2.sh [--image TAG] [--dev] convert-raw convert {jgi|egsb} [--dry_run] [--max_workers N] ...  (NERSC only)
+#   metatlas2.sh [--image TAG] [--dev] convert-raw convert-file PATH.raw                 (NERSC only)
+#   metatlas2.sh [--image TAG] [--dev] lims-sync [--dry_run] [--skip_file_tables] ...
+#   metatlas2.sh [--image TAG] [--dev] untargeted run [--config FILE] [--dry_run] [--direct_input P1,P2] ...
+#   metatlas2.sh [--image TAG] [--dev] untargeted status [--print_recent N] [--direct_input P1,P2]
+#   metatlas2.sh [--image TAG] [--dev] untargeted mirror-raw --mode {hard|soft} --direct_input P1,P2
+#   metatlas2.sh [--image TAG] [--dev] untargeted write-config FILE
+#   metatlas2.sh [--image TAG] --sandbox                                   (Docker only)
+#
+#   Wrapper flags (--image, --dev, --sandbox, --skip-db-update, --port) may appear
+#   anywhere on the command line; they are removed before the rest is forwarded.
+#
+#   Docker only: FILE (run/untargeted --config, --config_path, --input_csv,
+#   untargeted write-config) is a file name in $METATLAS_DATA_DIR/configs (or a
+#   path relative to it), not a path. On NERSC, FILE is an ordinary path.
 #
 # Flags (consumed by this script, not forwarded to Python):
 #   --image TAG   Use a specific image tag instead of the default (latest).
@@ -236,47 +244,55 @@ PYTHONPATH_VALUE="/app"
 [[ "${DEV_MODE}" == "true" ]] && PYTHONPATH_VALUE="${REPO_DIR}:/app"
 
 # ---------------------------------------------------------------------------
-# Docker only: locate and absolutize standards config files (including Jupyter);
-# add a read-only mount if it lives outside $METATLAS_DATA_DIR.
+# Docker only: input files given on the command line (configs, CSVs) must be in
+# $METATLAS_DATA_DIR/configs and are passed by name (or by a path relative to
+# that folder). The container sees only $METATLAS_DATA_DIR, so the name is
+# rewritten to the absolute path, which is the same inside and outside.
 # ---------------------------------------------------------------------------
-EXTRA_CONFIG_MOUNT=""
 if [[ "${RUNTIME}" == "docker" ]]; then
-    IS_STANDARDS=false
+    CONFIG_DIR="${METATLAS_DATA_DIR%/}/configs"
+    CONFIG_FLAG="" CONFIG_MUST_EXIST=true
     case "${SUBCOMMAND}" in
-        standards-annotation|jupyter) IS_STANDARDS=true ;;
+        run)                                             CONFIG_FLAG="--config" ;;
+        standards-annotation|add-atlases|add-msms-refs)  CONFIG_FLAG="--config_path" ;;
+        add-compounds)                                   CONFIG_FLAG="--input_csv" ;;
+        untargeted)
+            if [[ "${SUB_ARGS[0]:-}" == "write-config" ]]; then
+                CONFIG_FLAG="write-config"; CONFIG_MUST_EXIST=false   # positional output file
+            else
+                CONFIG_FLAG="--config"
+            fi
+            ;;
     esac
 
-    CONFIG_PATH="" CONFIG_IDX="" CONFIG_INLINE=false
-    for i in "${!PASSTHROUGH_ARGS[@]}"; do
-        arg="${PASSTHROUGH_ARGS[$i]}"
-        if [[ "${arg}" == "--config" || ( "${IS_STANDARDS}" == "true" && "${arg}" == "--config_path" ) ]]; then
-            CONFIG_PATH="${PASSTHROUGH_ARGS[$i+1]:-}"; CONFIG_IDX=$((i+1)); break
-        elif [[ "${IS_STANDARDS}" == "true" && "${arg}" == --config_path=* ]]; then
-            CONFIG_PATH="${arg#*=}"; CONFIG_IDX=$i; CONFIG_INLINE=true; break
-        fi
-    done
-
-    if [[ -n "${CONFIG_PATH}" ]]; then
-        if config_dir="$(cd "$(dirname "${CONFIG_PATH}")" 2>/dev/null && pwd)"; then
-            CONFIG_ABS="${config_dir}/$(basename "${CONFIG_PATH}")"
-        else
-            CONFIG_ABS="${CONFIG_PATH}"
-        fi
-        if [[ "${IS_STANDARDS}" == "true" ]]; then
-            if [[ "${CONFIG_INLINE}" == "true" ]]; then
-                PASSTHROUGH_ARGS[CONFIG_IDX]="--config_path=${CONFIG_ABS}"
+    if [[ -n "${CONFIG_FLAG}" ]]; then
+        for i in "${!PASSTHROUGH_ARGS[@]}"; do
+            (( i > 0 )) || continue
+            arg="${PASSTHROUGH_ARGS[$i]}"
+            if [[ "${arg}" == "${CONFIG_FLAG}" ]]; then
+                CONFIG_IDX=$((i+1)); CONFIG_NAME="${PASSTHROUGH_ARGS[$CONFIG_IDX]:-}"; CONFIG_PREFIX=""
+            elif [[ "${arg}" == "${CONFIG_FLAG}="* ]]; then
+                CONFIG_IDX=$i; CONFIG_NAME="${arg#*=}"; CONFIG_PREFIX="${CONFIG_FLAG}="
             else
-                PASSTHROUGH_ARGS[CONFIG_IDX]="${CONFIG_ABS}"
+                continue
             fi
-        fi
-        DATA_ABS="$(cd "${METATLAS_DATA_DIR}" && pwd)"
-        if [[ "${CONFIG_ABS}" != "${DATA_ABS}" && "${CONFIG_ABS}" != "${DATA_ABS}/"* ]]; then
-            EXTRA_CONFIG_MOUNT="$(dirname "${CONFIG_ABS}")"
-            echo "Note: config file is outside \$METATLAS_DATA_DIR; adding read-only mount for ${EXTRA_CONFIG_MOUNT}"
-        fi
+            [[ -n "${CONFIG_NAME}" ]] || die "Error: ${CONFIG_FLAG} needs a file name."
+            if [[ "${CONFIG_NAME}" == /* || "/${CONFIG_NAME}/" == */../* ]]; then
+                die "Error: off NERSC, ${CONFIG_FLAG} takes a file name in \$METATLAS_DATA_DIR/configs, not a path (got '${CONFIG_NAME}')." \
+                    "Move the file to ${CONFIG_DIR}/ and pass only its name, e.g. ${CONFIG_FLAG} $(basename "${CONFIG_NAME}")"
+            fi
+            CONFIG_ABS="${CONFIG_DIR}/${CONFIG_NAME}"
+            if [[ "${CONFIG_MUST_EXIST}" == "true" ]]; then
+                [[ -f "${CONFIG_ABS}" ]] || die "Error: ${CONFIG_ABS} not found." \
+                    "Off NERSC, put the file in ${CONFIG_DIR}/ and pass only its name to ${CONFIG_FLAG}."
+            else
+                mkdir -p "$(dirname "${CONFIG_ABS}")"
+            fi
+            PASSTHROUGH_ARGS[CONFIG_IDX]="${CONFIG_PREFIX}${CONFIG_ABS}"
+            break
+        done
         SUB_ARGS=("${PASSTHROUGH_ARGS[@]:1}")
     fi
-
 fi
 
 # ---------------------------------------------------------------------------
@@ -358,9 +374,6 @@ else
     # Forward JUPYTERHUB_SERVICE_PREFIX only when set (i.e. on JupyterHub).
     [[ -n "${JUPYTERHUB_SERVICE_PREFIX:-}" ]] && \
         DOCKER_ARGS+=("-e" "JUPYTERHUB_SERVICE_PREFIX=${JUPYTERHUB_SERVICE_PREFIX}")
-    # Config directory outside $METATLAS_DATA_DIR.
-    [[ -n "${EXTRA_CONFIG_MOUNT}" ]] && \
-        DOCKER_ARGS+=("-v" "${EXTRA_CONFIG_MOUNT}:${EXTRA_CONFIG_MOUNT}:ro")
     # rclone config (Google Drive upload on non-NERSC systems).
     [[ -d "${HOME}/.config/rclone" ]] && \
         DOCKER_ARGS+=("-v" "${HOME}/.config/rclone:${HOME}/.config/rclone:ro")
@@ -414,7 +427,7 @@ build_py_call() {
             if [[ "${SUB_ARGS[0]:-}" == "fetch" ]]; then
                 PY_CALL="from metatlas2.shared_tools.get_atlases_from_db import get_atlases, _parse_csv_values; get_atlases(atlas_uids=_parse_csv_values('$(_arg --atlas_uids)'), output_path=$(_opt --output_path), database_path=$(_opt --database_path))"
             else
-                PY_CALL="from metatlas2.shared_tools.get_atlases_from_db import query_atlases; query_atlases(database_path=$(_opt --database_path), chromatography=$(_opt --chromatography), polarity=$(_opt --polarity), atlas_category=$(_opt --atlas_category), atlas_name_key=$(_opt --atlas_name_key), created_by=$(_opt --created_by))"
+                PY_CALL="from metatlas2.shared_tools.get_atlases_from_db import query_atlases; query_atlases(database_path=$(_opt --database_path), chromatography=$(_opt --chromatography), polarity=$(_opt --polarity), atlas_category=$(_opt --atlas_category), atlas_name=$(_opt --atlas_name), created_by=$(_opt --created_by))"
             fi
             ;;
     esac
