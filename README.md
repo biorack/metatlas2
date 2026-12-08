@@ -45,19 +45,22 @@ See **[initial_setup.md](docs/initial_setup.md)** for complete setup instruction
 ### Running a Workflow
 
 ```bash
-# 1. Add compounds to the main database (ONLY add compounds from reference standards that you have annotated)
-metatlas2 add-compounds \
-    --config_path /global/cfs/cdirs/metatlas/configs/compounds/<config_name>.yaml
+# 1. (Only if needed) Add compounds to the main database
+#    ONLY add compounds from reference standards that you have annotated
+metatlas2.sh add-compounds \
+    --input_csv /path/to/compounds.csv
 
-# 2. Add reference atlases to the main database
-metatlas2 add-atlases \
-    --config_path /global/cfs/cdirs/metatlas/configs/atlases/<config_name>.yaml
+# 2. (Only for custom atlases) Add an atlas to the main database, then select it
+#    with `ATLAS.uid` in the analysis config. Atlases in the shared master atlas
+#    sheet are selected with `ATLAS.tags` instead and need no separate step.
+metatlas2.sh add-atlases \
+    --config_path /path/to/create_atlases.yaml
 
 # 3. Run targeted analysis (will generate notebooks for manual curation)
-metatlas2 run \
-    --config /global/cfs/cdirs/metatlas/configs/analyses/<config_name>.yaml
-    --project MyProject \
-    --rt-align-num 0 \ 
+metatlas2.sh run \
+    --config /path/to/analysis.yaml \
+    --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
+    --rt-align-num 0 \
     --analysis-num 0
 ```
 
@@ -104,7 +107,7 @@ instructions on managing tags in the shared Google Sheet.
 | **[portable_mode.md](docs/portable_mode.md)** | Running off NERSC with Docker: local runs on your own data, and the developer sandbox |
 | **[codebase_overview.md](docs/codebase_overview.md)** | Programmer-oriented reference: module structure, workflow phases, and key classes |
 | **[database_schema.md](docs/database_schema.md)** | Complete database schema documentation including table structures and relationships |
-| **[parquet_file_structure.md](docs/parquet_file_structure.md)** | Parquet file format specification for MS1/MS2 data storage |
+| **[parquet_query.md](docs/parquet_query.md)** | Parquet output layout and querying MS1/MS2 data |
 | **[development_and_testing.md](docs/development_and_testing.md)** | System test setup, fixture generation, CI/CD pipeline, and code quality tools |
 
 ---
