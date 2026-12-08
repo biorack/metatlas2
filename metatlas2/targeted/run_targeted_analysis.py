@@ -51,7 +51,7 @@ def parse_args():
         p.add_argument("--project", required=True, help="Project name")
         p.add_argument("--rt-align-num", type=int, default=0)
         p.add_argument("--analysis-num", type=int, default=0)
-        p.add_argument("--analysis-subset",  type=lambda s: s.split(","), default=None, help="Comma-separated POL-TYPE-NAME list to filter which named analyses to run (e.g. 'POS-ISTD-default,POS-EMA-default,NEG-EMA-no-standards')")
+        p.add_argument("--analysis-subset",  type=lambda s: s.split(","), default=None, help="Comma-separated CHROM-POL-CATEGORY-NAME list to filter which targeted analyses to run (e.g. 'HILIC-POS-ISTD-ISTDsEtc,HILIC-POS-REF-EMA')")
         p.add_argument("--overwrite", action="store_true", default=False)
         p.add_argument("--skip-rt-align", action="store_true", default=False)
         p.add_argument("--skip-curation", action="store_true", default=False)
