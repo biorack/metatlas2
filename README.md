@@ -10,7 +10,7 @@
 - **MS2 Hit Detection**: Automated extracted MS2 spectral matching against a reference libraries of MSMS data
 - **Interactive Curation GUI**: Jupyter notebook and Dash application interactive interfaces for manual peak review, validation, and notes storage
 - **Batch Processing**: Support for SLURM cluster submission or real-time runs on a dedicated HPC node or local machine
-- **Container-Based Deployment**: Reproducible environment using Shifter/Docker containers for portability
+- **Container-Based Deployment**: Reproducible environment using Shifter (NERSC), Docker (laptops) or Apptainer (Dori and other HPC) containers
 - **Flexible Configuration**: Standardized, YAML-based configuration for creating new Compounds, Atlases, and Analyses
 
 ### Workflow Stages for a Typical Targeted Analysis
@@ -48,29 +48,36 @@ See **[initial_setup.md](docs/initial_setup.md)** for complete setup instruction
 # 1. (Only if needed) Add compounds to the main database
 #    ONLY add compounds from reference standards that you have annotated
 metatlas2.sh add-compounds \
-    --input_csv /path/to/compounds.csv
+    --input_csv compounds.csv
 
 # 2. (Only for custom atlases) Add an atlas to the main database, then select it
 #    with `ATLAS.uid` in the analysis config. Atlases in the shared master atlas
 #    sheet are selected with `ATLAS.tags` instead and need no separate step.
 metatlas2.sh add-atlases \
-    --config_path /path/to/create_atlases.yaml
+    --config_path create_atlases.yaml
 
 # 3. Run targeted analysis (will generate notebooks for manual curation)
 metatlas2.sh run \
-    --config /path/to/analysis.yaml \
+    --config analysis.yaml \
     --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
     --rt-align-num 0 \
     --analysis-num 0
 ```
 
+On NERSC, file arguments are ordinary paths (absolute or relative to your current directory). Off NERSC, they are file names in `$METATLAS_DATA_DIR/configs/`.
+
 See **[add_compounds_to_db.md](docs/add_compounds_to_db.md)**, **[add_atlases_to_db.md](docs/add_atlases_to_db.md)**, and **[run_targeted_analysis.md](docs/run_targeted_analysis.md)** for complete details.
 
 ### Running off NERSC (portable mode)
 
-With Docker, run the workflow on your own data (**local**), or develop and test code changes on
-a small fixed dataset (**sandbox**, `metatlas2.sh --sandbox`). See
-**[portable_mode.md](docs/portable_mode.md)**.
+You need only your `.h5` files and an analysis config; the image and database are downloaded
+automatically.
+
+- **Laptop or workstation (Docker)**: [portable_laptop.md](docs/portable_laptop.md)
+- **Dori or another HPC cluster (Apptainer)**: [portable_hpc.md](docs/portable_hpc.md)
+- **Developing code (Docker sandbox)**: [sandbox_development.md](docs/sandbox_development.md)
+
+[portable_mode.md](docs/portable_mode.md) covers what they have in common.
 
 ### Managing centralized atlas tags
 
@@ -85,7 +92,10 @@ instructions on managing tags in the shared Google Sheet.
 
 | Document | Description |
 |----------|-------------|
-| **[initial_setup.md](docs/initial_setup.md)** | Complete first-time setup instructions for analysts and administrators |
+| **[initial_setup.md](docs/initial_setup.md)** | Complete first-time setup instructions for analysts and administrators (NERSC) |
+| **[portable_laptop.md](docs/portable_laptop.md)** | Run a targeted analysis on your laptop with Docker |
+| **[portable_hpc.md](docs/portable_hpc.md)** | Run a targeted analysis on Dori or another HPC cluster with Apptainer |
+| **[portable_mode.md](docs/portable_mode.md)** | Reference for running off NERSC: inputs, data folder, config rules, troubleshooting |
 
 ### User Guides
 
@@ -104,7 +114,7 @@ instructions on managing tags in the shared Google Sheet.
 
 | Document | Description |
 |----------|-------------|
-| **[portable_mode.md](docs/portable_mode.md)** | Running off NERSC with Docker: local runs on your own data, and the developer sandbox |
+| **[sandbox_development.md](docs/sandbox_development.md)** | Developer sandbox: test code changes end to end on a small dataset with Docker |
 | **[codebase_overview.md](docs/codebase_overview.md)** | Programmer-oriented reference: module structure, workflow phases, and key classes |
 | **[database_schema.md](docs/database_schema.md)** | Complete database schema documentation including table structures and relationships |
 | **[parquet_query.md](docs/parquet_query.md)** | Parquet output layout and querying MS1/MS2 data |
