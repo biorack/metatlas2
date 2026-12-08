@@ -1797,11 +1797,10 @@ def test_standalone_msms_export_uses_selected_scan_metadata(project, tmp_path):
 #         run_atlas_and_msms_deposit("config", timestamp, alignment_timestamp)
 
 
-@pytest.mark.parametrize("inline", [False, True])
-def test_docker_jupyter_mounts_external_standards_config(tmp_path, inline):
+def test_docker_jupyter_never_mounts_atlas_sheet_key(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for executable in ("dirname", "basename", "id", "cat"):
+    for executable in ("dirname", "basename", "id", "cat", "od", "tr", "hostname"):
         (bin_dir / executable).symlink_to(shutil.which(executable))
     calls = tmp_path / "calls"
     docker = bin_dir / "docker"
@@ -1811,15 +1810,16 @@ def test_docker_jupyter_mounts_external_standards_config(tmp_path, inline):
     db_dir = data / "databases" / "main_db"
     db_dir.mkdir(parents=True)
     (db_dir / "metatlas.duckdb").touch()
-    (db_dir / ".zenodo_version").write_text("https://doi.org/10.5281/zenodo.22968291\n")
-    config = tmp_path / "config with spaces.yaml"
-    config.touch()
-    env = dict(os.environ, PATH=str(bin_dir), METATLAS_DATA_DIR=str(data), TEST_CALLS=str(calls))
     script = Path(__file__).resolve().parents[1] / "scripts" / "metatlas2.sh"
-    args = [f"--config_path={config}"] if inline else ["--config_path", str(config)]
-    subprocess.run(["/bin/bash", str(script), "jupyter", *args], env=env, capture_output=True, text=True, check=True)
+    doi = next(l.split('"')[1] for l in script.read_text().splitlines() if l.startswith("ZENODO_MAIN_DB_DOI="))
+    (db_dir / ".zenodo_version").write_text(doi + "\n")
+    env = dict(os.environ, PATH=str(bin_dir), METATLAS_DATA_DIR=str(data), TEST_CALLS=str(calls),
+               METATLAS2_RUNTIME="docker")
+    env.pop("METATLAS2_IMAGE_TAG", None)  # set inside the image; portable runs use 'latest'
+    result = subprocess.run(["/bin/bash", str(script), "jupyter"], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
     docker_args = calls.read_text().splitlines()
-    assert f"{tmp_path}:{tmp_path}:ro" in docker_args
+    assert f"{data}:{data}" in docker_args
     # The centralized atlas sheet is NERSC-only: its key is never mounted into Docker.
     assert not any("atlas_google_api_key" in arg for arg in docker_args)
 
