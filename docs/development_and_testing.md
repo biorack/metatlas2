@@ -136,11 +136,14 @@ Tests for `metatlas2.sh add-compounds` (`add_compounds_to_db.py`):
 |---|---|
 | `test_add_compounds_creates_main_database` | Running add-compounds creates the main DuckDB file |
 | `test_add_compounds_persists_compounds_to_db` | Compounds from the CSV are queryable from the database |
-| `test_add_compounds_accepts_csv_and_uses_supplied_structures` | A CSV is imported directly without PubChem lookup when structure columns are present |
+| `test_add_compounds_enriches_csv_with_supplied_structures` | Supplied structures are retained while missing metadata is enriched |
+| `test_add_compounds_preserves_existing_database_with_legacy_input` | A legacy `compound_name`-only CSV is used as the label and existing records are left unchanged |
 | `test_add_compounds_looks_up_structures_when_a_column_is_absent` | PubChem lookup runs when an InChI or SMILES column is absent |
 | `test_add_compounds_correct_compound_count` | Exact compound count matches the input CSV |
 | `test_add_compounds_idempotent_on_rerun` | Running twice does not duplicate rows |
+| `test_add_compounds_missing_csv_raises` | A non-existent input path raises an error |
 | `test_add_compounds_rejects_yaml_input` | YAML configs are no longer accepted by add-compounds |
+| `test_add_compounds_rejects_csv_missing_required_columns` | Required columns are validated before the database is created or overwritten |
 
 ### `TestAddAtlases`
 

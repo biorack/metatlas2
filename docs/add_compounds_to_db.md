@@ -18,7 +18,9 @@ Complete the one-time environment setup described in [initial_setup.md](initial_
 metatlas2.sh add-compounds --input_csv /path/to/compounds.csv
 ```
 
-The `metatlas2.sh` wrapper runs the command inside a Shifter (NERSC) or Docker (local) container. Shifter auto-mounts all NERSC GPFS filesystems read-write, so the script can write to `metatlas.duckdb`.
+The `metatlas2.sh` wrapper runs the command inside a Shifter (NERSC) or Docker (local) container. Shifter auto-mounts all NERSC GPFS filesystems read-write, so the script can write to `metatlas.duckdb`. With Docker, only `$METATLAS_DATA_DIR` is mounted: put the input file in `$METATLAS_DATA_DIR/configs/` and pass only its name (`--input_csv compounds.csv`). See [portable_mode.md](portable_mode.md#5-config).
+
+The log is written to `$METATLAS_DATA_DIR/logs/add_compounds_to_db.log` and echoed to stdout.
 
 ### Arguments
 
@@ -85,7 +87,7 @@ These columns are used if present. Missing numeric columns are set to `0.0` or e
 
 ## Notes
 
-- Running the script multiple times with the same input compounds is safe — duplicate compounds (matched by InChIKey) are silently skipped.
+- Running the script multiple times with the same input compounds is safe — compounds whose InChIKey is already in the database are skipped (existing records are not updated).
 - Compounds must exist in the main database before atlases referencing them can be created (see [add_atlases_to_db.md](add_atlases_to_db.md)).
 - PubChem data is cached at `$METATLAS_DATA_DIR/databases/pubchem_cache/pubchem_global_cache.json`.
 - Existing databases must use the current schema; legacy database schemas are not migrated automatically.

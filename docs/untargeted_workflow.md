@@ -34,7 +34,7 @@ metatlas2.sh untargeted mirror-raw --direct_input PROJ_A --mode soft     # or --
 metatlas2.sh untargeted write-config my_untargeted.yaml
 ```
 
-`metatlas2.sh untargeted …` runs `python -m metatlas2.untargeted.run_untargeted_pipeline …` in the metatlas2 container. Without the wrapper, for example from the repo venv on a login node, run that same module command. When there is no queue file and `sbatch` is on `PATH`, MZmine jobs are submitted directly.
+`metatlas2.sh untargeted …` runs `python -m metatlas2.untargeted.run_untargeted_pipeline …` in the metatlas2 container. Without the wrapper, for example from the repo venv on a login node, run that same module command. Off NERSC (Docker), `--config FILE` and `write-config FILE` take a file name in `$METATLAS_DATA_DIR/configs/` rather than a path (see [portable_mode.md](portable_mode.md#5-config)). When there is no queue file and `sbatch` is on `PATH`, MZmine jobs are submitted directly.
 
 ### Scheduling (scrontab)
 

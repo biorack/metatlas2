@@ -10,7 +10,7 @@ A programmer-oriented reference for understanding how a typical targeted metabol
 - [Module Map for Targeted Analysis](#module-map-for-targeted-analysis)
 - [Other Scripts and Tools](#other-scripts-and-tools)
 - [Adding to the central metatlas knowledge store](#adding-to-the-central-metatlas-knowledge-store)
-  - [1. Create new Compounds](#1-create-new-compounds-in-the-main-database--newcompoundsconfigexecute)
+  - [1. Create new Compounds](#1-create-new-compounds-in-the-main-database--add_compounds_to_db)
   - [2. Create new Atlases](#2-create-new-atlases-in-the-main-database--newatlasesconfigexecute)
 - [Per-Project Workflow](#per-project-workflow)
   - [Entry Point: run_targeted_analysis.main()](#entry-point-run_targeted_analysismain)
@@ -130,11 +130,11 @@ See [standards_annotation_workflow.md](standards_annotation_workflow.md).
 
 | Call | What it does |
 |---|---|
-| `add_compounds_to_db(input_csv)` | Loads one CSV/TSV directly |
+| `add_compounds_to_db(input_csv, overwrite_db)` | Loads one CSV/TSV directly (`metatlas2.sh add-compounds --input_csv FILE`) |
 | `pth.set_up_paths(config=None)` | Builds the `paths` dict pointing at the main DB and enrichment caches |
 | `dbi.create_metatlas_database(main_db_path)` | Creates the DuckDB schema if it does not already exist |
 | `ldt.load_compound_input(file_path)` | Reads a compound CSV/TSV into a DataFrame |
-| `pcr.retrieve_pubchem_info(compounds_df, ...)` | Looks up PubChem data only if the input lacks a `smiles` or `inchi` column |
+| `pcr.retrieve_pubchem_info(compounds_df, ...)` | Looks up PubChem data for every InChIKey not already in the PubChem cache; nonempty input values take precedence |
 | `Compound.from_atlas_row(row)` | Converts each DataFrame row into a `Compound` dataclass |
 | `dbi.batch_save_compounds(main_db_path, compounds)` | Bulk-inserts the compound list into the main database |
 
@@ -288,7 +288,7 @@ Launched by the analyst from the curation notebook. This creates summary files, 
 | `AutoIdentification` | Carries auto-ID state: pre/post atlases, filtered runs, `ExperimentalData`, and results |
 | `AnalysisGUI` | Holds in-memory DataFrames and atlas objects for the interactive curation Dash app |
 | `AnalysisSummary` | Pre-loads all analysis tables and holds pre/post-curation atlases for summary generation |
-| `TargetedAnalysis` | Dataclass representing one `CHROMATOGRAPHY/POLARITY/ANALYSIS_TYPE/ANALYSIS_NAME` entry from the config |
+| `TargetedAnalysis` | Dataclass representing one `CHROMATOGRAPHY/POLARITY/ATLAS_CATEGORY/ATLAS_NAME` entry from the config |
 | `Metatlas2Config` | Parsed and validated representation of the full `analysis.yaml` config |
 | `NewAtlasesConfig` | Config object for `add-atlases`; calls `execute()` to create atlases in the main DB |
 | `NewMsmsRefsConfig` | Config object for `add-msms-refs`; calls `execute()` to import MS/MS reference spectra |
@@ -341,9 +341,9 @@ metatlas2/
 ├── Dockerfile                        # Image definition; uv-based install; exposes IMAGE_TAG
 ├── .github/
 │   └── workflows/
-│       └── docker.yml                # CI: build + push on main push and version tags
+│       └── docker.yml                # CI: build + push on every push to main
 └── scripts/
-    ├── metatlas2.sh                  # Host wrapper script (run/submit, --image, --dev, --sandbox)
+    ├── metatlas2.sh                  # Host wrapper script (all subcommands; --image, --dev, --sandbox)
     ├── install_kernels.sh            # Registers metatlas2/metatlas2-dev/metatlas2-{tag} kernels
     └── pull_latest.sh                # Cronjob helper: shifterimg pull latest
 ```
@@ -377,16 +377,16 @@ The analyst never invokes `shifter` directly.  The wrapper script handles enviro
 
 ```bash
 # Run the automated pre-curation workflow directly (e.g. from a login node)
-metatlas2.sh run --config analysis.yaml --project MY_PROJECT_0000_0000_00 --rt-align-num 0 --analysis-num 0
+metatlas2.sh run --config analysis.yaml --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX --rt-align-num 0 --analysis-num 0
 
 # Generate a Shifter SLURM script and submit it immediately
-metatlas2.sh submit --config analysis.yaml --project MY_PROJECT_0000_0000_00 --rt-align-num 0 --analysis-num 0
+metatlas2.sh submit --config analysis.yaml --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX --rt-align-num 0 --analysis-num 0
 
 # Pin to a specific image tag instead of latest
-metatlas2.sh --image sha-a1b2c3d run --config analysis.yaml --project MY_PROJECT_0000_0000_00 --rt-align-num 0 --analysis-num 0
+metatlas2.sh --image sha-a1b2c3d run --config analysis.yaml --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX --rt-align-num 0 --analysis-num 0
 
 # Use local working-tree edits instead of the installed image (dev mode)
-metatlas2.sh --dev run --config analysis.yaml --project MY_PROJECT_0000_0000_00 --rt-align-num 0 --analysis-num 0
+metatlas2.sh --dev run --config analysis.yaml --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX --rt-align-num 0 --analysis-num 0
 
 # Developer sandbox off NERSC (Docker): fresh DB + JupyterLab on the sandbox dataset
 metatlas2.sh --sandbox
@@ -401,7 +401,7 @@ Shifter automatically mounts all NERSC GPFS filesystems (home, CFS, scratch) ins
 1. The wrapper pre-generates a temp path with `mktemp /tmp/metatlas2_XXXXXX.sh` and calls `shifter … --entrypoint submit --script-only --output /tmp/metatlas2_XXXX.sh` — Python writes the SLURM `.sh` script to that path and exits. `/tmp` is accessible in the container because GPFS is auto-mounted and `/tmp` is on local storage which shifter also makes available.
 2. The wrapper calls `sbatch` on the pre-known temp path directly.
 
-The SLURM script uses `shifter --image=docker:ghcr.io/biorack/metatlas2:{tag}` so the batch job runs inside the same container image.  The image tag is embedded in the script at generation time; pass `--image v1.2.3` to the wrapper to pin a specific release for a batch job.
+The SLURM script uses `shifter --image=docker:ghcr.io/biorack/metatlas2:{tag}` so the batch job runs inside the same container image.  The image tag is embedded in the script at generation time; pass `--image sha-a1b2c3d` to the wrapper to pin a specific image for a batch job. The wrapper always overrides `--output` with its temp path, so the script is not kept, and `--dev` has no effect on the batch job (the script sets `PYTHONPATH=/app`).
 
 ---
 
@@ -412,8 +412,8 @@ Three kernel specs are available:
 | Kernel name | Image used | Source code | How it is registered |
 |---|---|---|---|
 | `metatlas2` | `latest` | Installed inside the image | Once, manually via `scripts/install_kernels.sh` during setup |
-| `metatlas2-dev` | `latest` | Local repo's `metatlas2/` package mounted at `/app/metatlas2` | Once, manually via `scripts/install_kernels.sh` during setup |
-| `metatlas2-<tag>` | `<tag>` | Installed inside the pinned image | **Automatically**, the first time `metatlas2.sh --image <tag> …` is called |
+| `metatlas2-dev` | `latest` | The shared repo at `/global/cfs/cdirs/metatlas/tools/metatlas2`, prepended to `PYTHONPATH` | Once, manually via `scripts/install_kernels.sh` during setup |
+| `metatlas2-<tag>` | `<tag>` | Installed inside the pinned image | `install_kernels.sh --tag <tag>`, or **automatically** the first time `metatlas2.sh --image <tag> …` is called on NERSC |
 
 Generated curation notebooks embed the kernel name in their `kernelspec` metadata so the notebook re-opens against the same image that was used to generate it.  Analysts can switch kernels at any time in JupyterLab.
 
@@ -433,9 +433,9 @@ Generated curation notebooks embed the kernel name in their `kernelspec` metadat
 
 To test local changes without waiting for CI to build and push an image:
 
-1. **Interactive / notebook**: Switch to the `metatlas2-dev` kernel.  The local repo's `metatlas2/` package directory is mounted at `/app/metatlas2` inside the container, directly overlaying the installed copy, so edits take effect on the next cell execution.  
+1. **Interactive / notebook**: Switch to the `metatlas2-dev` kernel.  The shared repo (`/global/cfs/cdirs/metatlas/tools/metatlas2`, hardcoded in `install_kernels.sh`) is prepended to `PYTHONPATH` inside the container, ahead of the installed copy in `/app`, so edits there take effect on the next kernel restart.  
    **Important:** only Python source code changes are picked up this way.  If you change `pyproject.toml` (add/upgrade a package) or the `Dockerfile` (add a system library), those changes live in the container image — you must push to `main`, wait for CI to build and push the new image, then run `pull_latest.sh` and `install_kernels.sh` before the dev kernel reflects them.
-2. **CLI `run`, `add-compounds`, `add-atlases`**: Add `--dev` to the wrapper script — the local `metatlas2/` package directory is bind-mounted over the installed copy inside the container.  The same caveat applies: environment-level changes require a new image.
+2. **CLI subcommands** (`run`, `add-compounds`, `add-atlases`, `untargeted`, …): Add `--dev` to the wrapper script — the repository that `metatlas2.sh` lives in is prepended to `PYTHONPATH` inside the container (Docker also bind-mounts it read-only), ahead of the installed copy.  The same caveat applies: environment-level changes require a new image.
 3. **SLURM batch**: Dev mode is not currently supported for SLURM batch jobs.
 4. **Sandbox (off NERSC, Docker)**: On a feature branch, run `metatlas2.sh --sandbox` to build a fresh database and run the whole workflow on the sandbox dataset, with your clone mounted live. See [portable_mode.md](portable_mode.md#sandbox-develop-and-test-changes).
 
@@ -446,14 +446,15 @@ To test local changes without waiting for CI to build and push an image:
 ```
 $METATLAS_DATA_DIR/projects/targeted_outputs/<owner>/<user>/<project_name>/
 ├── <project_name>.duckdb            # Project database
-├── <project_short>_RTA<N>_TGA<M>.log  # Run log
+├── <shortname>_RTA<N>_TGA<M>.log    # Run log (<shortname> = 5th field of the project name)
+├── <shortname>_RTA<N>_TGA<M>.sh     # Slurm script (direct Python `submit` only; the wrapper uses a temp file)
 ├── RTA<N>/                          # One directory per rt_alignment_number
-│   ├── rt_aligned_atlases.csv       # Atlas UIDs + metadata passed to auto-ID
-│   ├── rt_alignment_results/        # RT alignment model plots and diagnostics
+│   ├── rt_alignment_results/        # RT model plots, diagnostics, CompoundAtlas__*-ALIGNED__*.csv
 │   └── TGA<M>/                      # One directory per analysis_number
-│       ├── auto_ided_atlases.csv    # Post-auto-ID atlas snapshot
-│       └── <CHROM>-<POL>-<TYPE>-<NAME>/  # One subdirectory per targeted analysis
-│           ├── curated_atlases.csv  # Post-curation atlas snapshot
-│           ├── <notebooks>/         # Generated Jupyter curation notebooks
+│       ├── CurationNotebook__<CHROM>-<POL>-<NAME>__<project>.ipynb
+│       ├── QueryNotebook__<project>.ipynb
+│       └── <CHROM>-<POL>-<NAME>/    # One subdirectory per targeted analysis
+│           ├── CompoundAtlas__<CHROM>-<POL>-<NAME>-AUTOIDED__<project>.csv
+│           ├── CompoundAtlas__<CHROM>-<POL>-<NAME>-CURATED__<project>.csv
 │           └── (summary files, figures)
 ```

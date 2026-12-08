@@ -1,6 +1,6 @@
 # Running a Targeted Analysis Workflow
 
-`run_targeted_analysis.py` is the main entry point for the metatlas2 pre-curation workflow. It orchestrates three sequential stages:
+`metatlas2.sh run` (module `metatlas2.targeted.run_targeted_analysis`) is the main entry point for the metatlas2 pre-curation workflow. It orchestrates three sequential stages:
 
 1. **Project Setup** — creates a project output directory, project database, and retrieves raw LCMS run files on disk.
 2. **RT Alignment** — fits a polynomial retention-time correction model using QC compounds and QC LCMS run files and applies it to all target atlases supplied in the analysis configuration file (unless an `--analysis-subset` flag is provided).
@@ -60,10 +60,10 @@ A minimal valid project name: `20260101_JGI_XX_000000_MYPROJECT`
 ```bash
 metatlas2.sh run \
     --config /path/to/analysis.yaml \
-    --project MyProject_Name_Following_Format_Above \
-    --rt-align-num 0 \
-    --analysis-num 0 \
-    [--analysis-subset POS-ISTD-default,POS-EMA-default] \
+    --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
+    [--rt-align-num 0] \
+    [--analysis-num 0] \
+    [--analysis-subset HILICZ-POS-ISTD-ISTDsEtc,HILICZ-POS-REF-EMA] \
     [--overwrite] \
     [--skip-rt-align] \
     [--skip-curation] \
@@ -75,10 +75,10 @@ metatlas2.sh run \
 ```bash
 metatlas2.sh submit \
     --config /path/to/analysis.yaml \
-    --project MyProject \
-    --rt-align-num 0 \
-    --analysis-num 0 \
-    [--analysis-subset POS-ISTD-default,POS-EMA-default] \
+    --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
+    [--rt-align-num 0] \
+    [--analysis-num 0] \
+    [--analysis-subset HILICZ-POS-ISTD-ISTDsEtc,HILICZ-POS-REF-EMA] \
     [--overwrite] \
     [--skip-rt-align] \
     [--skip-curation] \
@@ -87,12 +87,10 @@ metatlas2.sh submit \
     [--constraint cpu] \
     [--cpus 8] \
     [--mem 128G] \
-    [--time 00:30:00] \
-    [--image latest] \
-    [--output /path/to/custom_script.sh]
+    [--time 00:30:00]
 ```
 
-The `submit` subcommand writes a Slurm batch script to the analysis output directory and immediately calls `sbatch` on it. The script path and job ID are printed to stdout.
+The `submit` subcommand is NERSC only. It writes a Slurm batch script to a temporary file and immediately calls `sbatch` on it from the login node; `sbatch` prints the job ID. The job's stdout/stderr go to `auto_id_slurm_<jobid>.log`/`.err` in the project output directory. To pin the job to a specific image, use the wrapper flag: `metatlas2.sh --image sha-a1b2c3d submit ...`. `--dev` does not apply to the batch job.
 
 ---
 
@@ -102,15 +100,15 @@ The `submit` subcommand writes a Slurm batch script to the analysis output direc
 
 | Argument | Required | Default | Description |
 |---|---|---|---|
-| `--config` | Yes | — | Path to the analysis YAML config file (e.g. `configs/analysis.yaml`). |
+| `--config` | Yes | — | Path to the analysis YAML config file. Off NERSC (Docker), the file must be in `$METATLAS_DATA_DIR/configs/` and you pass only its name (e.g. `--config analysis.yaml`); see [portable_mode.md](portable_mode.md#5-config). |
 | `--project` | Yes | — | Project name. Must match the name of the raw data subdirectory under `$METATLAS_DATA_DIR/raw_data/<owner>/`. |
-| `--rt-align-num` | Yes | `0` | RT alignment iteration number. Increment this to run a new alignment attempt while preserving previous results. |
-| `--analysis-num` | Yes | `0` | Analysis iteration number. Increment to run multiple analysis passes under the same RT alignment. |
-| `--analysis-subset` | No | None | Comma-separated list of `CHROM-POLARITY-ANALYSIS_TYPE-ANALYSIS_NAME` triples to process (e.g. `HILIC-POS-ISTD-ISTDsEtc,HILIC-NEG-ISTD-ISTDsEtc`). When omitted, all targeted analyses in the config are processed. |
+| `--rt-align-num` | No | `0` | RT alignment iteration number. Increment this to run a new alignment attempt while preserving previous results. |
+| `--analysis-num` | No | `0` | Analysis iteration number. Increment to run multiple analysis passes under the same RT alignment. |
+| `--analysis-subset` | No | None | Comma-separated list of `CHROM-POL-CATEGORY-NAME` entries to process (e.g. `HILICZ-POS-ISTD-ISTDsEtc,HILICZ-NEG-ISTD-ISTDsEtc`), matching the four `TARGETED_ANALYSES` keys (case-insensitive). RT alignment is also limited to the listed chromatographies. When omitted, all targeted analyses in the config are processed. |
 | `--overwrite` | No | `False` | Overwrite the project database if it already exists during setup. |
 | `--skip-rt-align` | No | `False` | Skip the RT Alignment stage. Reference atlases are copied into the project DB as RT-aligned without applying a model. |
 | `--skip-curation` | No | `False` | Skip the manual curation GUI step after auto-identification. Applies automatic curation defaults and runs the analysis summary directly. |
-| `--log-to-stdout` | No | `False` | Write log output to stdout in addition to the project log file. |
+| `--log-to-stdout` | No | `False` | Write log output to stdout in addition to the project log file (`run` only; ignored by `submit`). |
 
 ### Additional `submit`-only arguments
 
@@ -122,8 +120,8 @@ The `submit` subcommand writes a Slurm batch script to the analysis output direc
 | `--cpus` | `8` | Number of CPUs to request. |
 | `--mem` | `128G` | Memory to request (e.g. `64G`, `128G`). |
 | `--time` | `00:30:00` | Wall-clock time limit (`HH:MM:SS`). If you use the --skip-curation flag, suggested to increase to 03:00:00 |
-| `--image` | `latest` | Container image tag to use for the job (can also be set via `METATLAS2_IMAGE_TAG` env var). |
-| `--output` | auto | Override the output path for the generated `.sh` batch script. Defaults to `<project_directory>/<project_short>.sh`. |
+
+The Python CLI also has `--image`, `--output` and `--script-only`, but through `metatlas2.sh` they are set by the wrapper: `--image` is consumed as the wrapper flag (above), and `--output`/`--script-only` are always overridden so the wrapper can run `sbatch` on the host.
 
 ---
 
@@ -134,21 +132,22 @@ All outputs are written under a versioned directory derived from the project nam
 ```
 $METATLAS_DATA_DIR/projects/targeted_outputs/<owner>/<user>/<project_name>/
 ├── <project_name>.duckdb                          # Project database
-├── <project_short>_RTA<N>_TGA<M>.log             # Run log
+├── <shortname>_RTA<N>_TGA<M>.log                 # Run log (<shortname> = 5th field of the project name)
 └── RTA<rt_align_num>/
-    ├── rt_alignment_results/                      # RT alignment model plots and diagnostics
+    ├── rt_alignment_results/                      # RT alignment model plots, diagnostics and
+    │                                              #   CompoundAtlas__<CHROM>-<POL>-<NAME>-ALIGNED__<project>.csv
     └── TGA<analysis_num>/
-        ├── auto_ided_atlases.csv                  # Atlas UIDs after auto identification
         ├── auto_id_slurm_<jobid>.log              # Slurm stdout (submit mode only)
         ├── auto_id_slurm_<jobid>.err              # Slurm stderr (submit mode only)
         ├── CurationNotebook__<CHROM>-<POL>-<NAME>__<project>.ipynb  # One per targeted analysis
         ├── QueryNotebook__<project>.ipynb         # Parquet query notebook (one per RTA/TGA)
         └── <CHROM>-<POL>-<NAME>/                 # One subdirectory per targeted analysis
-            ├── curated_atlases.csv                # (written after manual curation)
+            ├── CompoundAtlas__<CHROM>-<POL>-<NAME>-AUTOIDED__<project>.csv  # after auto identification
+            ├── CompoundAtlas__<CHROM>-<POL>-<NAME>-CURATED__<project>.csv   # after the summary
             └── (summary files, figures, CSVs)     # Written after running the Summary cell
 ```
 
-> **Notebook naming:** Curation notebooks are named `CurationNotebook__{CHROM}-{POL}-{ATLAS_NAME}__{project_name}.ipynb`, where `ATLAS_NAME` is the 4th-level key from the `TARGETED_ANALYSES` config (e.g., `EMA`, `ISTDsEtc`). The `QueryNotebook__{project_name}.ipynb` is a single notebook per RTA/TGA run that spans all targeted analyses and is used for Parquet-based downstream queries (see [parquet_query.md](parquet_query.md)).
+> **Notebook naming:** Curation notebooks are named `CurationNotebook__{CHROM}-{POL}-{ATLAS_NAME}__{project_name}.ipynb`, where `CHROM` is the canonical chromatography (a `HILICZ` config key gives `HILIC`) and `ATLAS_NAME` is the 4th-level key from the `TARGETED_ANALYSES` config (e.g., `EMA`, `ISTDsEtc`). The `QueryNotebook__{project_name}.ipynb` is a single notebook per RTA/TGA run that spans all targeted analyses and is used for Parquet-based downstream queries (see [parquet_query.md](parquet_query.md)).
 
 Incrementing `--rt-align-num` creates a new `RTA<N>/` branch; incrementing `--analysis-num` creates a new `TGA<N>/` subdirectory within that `RTA` branch.
 
@@ -160,8 +159,8 @@ The analysis config drives all three workflow stages. It has four top-level sect
 
 ```yaml
 GENERAL:
-  owner: <owner_name>           # e.g. jgi or egsb — determines output directory path
-  msms_refs_path:               # Optional: path to a custom .jsonl MS2 reference file
+  owner: <owner_name>           # jgi or egsb — output directory path and filename-parsing rules
+  msms_refs_path:               # Optional: path to a custom .jsonl (JSON Lines) MS2 reference file
   msms_refs_db_filter:          # Optional: filter MS2 refs by database name (e.g. metatlas)
   gdrive_subfolder:             # Optional: Google Drive folder ID for uploads
   max_workers:                  # Optional: max parallel workers for data extraction
@@ -189,15 +188,15 @@ RT_ALIGNMENT:
 TARGETED_ANALYSES:
   <CHROMATOGRAPHY>:
     <POLARITY>:
-      <ANALYSIS_TYPE>:
-        <ANALYSIS_NAME>:
+      <ATLAS_CATEGORY>:          # ISTD, REF or QC
+        <ATLAS_NAME>:
           ATLAS:
             tags: [<tag>, <optional_second_tag>] # or: uid: <existing_atlas_uid>
           PARAMS:
             ...
 ```
 
-> **Note:** The `TARGETED_ANALYSES` section uses a **four-level hierarchy**: chromatography → polarity → analysis type → analysis name. The analysis name (e.g. `EMA`, `ISTDsEtc`) allows multiple named variants of the same analysis type to coexist (e.g. different filtering parameters for the same atlas, or multiple different reference atlases such as `EMA` and `NLDM`). The `--analysis-subset` flag uses the format `CHROM-POLARITY-ANALYSIS_TYPE-ANALYSIS_NAME` (e.g. `HILIC-POS-ISTD-ISTDsEtc`).
+> **Note:** The `TARGETED_ANALYSES` section uses a **four-level hierarchy**: chromatography → polarity → atlas category → atlas name. The atlas category must be `ISTD`, `REF` or `QC` (case-insensitive); any other value is an error. The atlas name (e.g. `EMA`, `ISTDsEtc`) is free text and allows multiple named variants of the same category to coexist (e.g. different filtering parameters for the same atlas, or multiple reference atlases such as `REF/EMA` and `REF/NLDM`). The `--analysis-subset` flag uses the format `CHROM-POL-CATEGORY-NAME` (e.g. `HILIC-POS-ISTD-ISTDsEtc`; `HILIC` and `HILICZ` are both accepted).
 
 Each `ATLAS` mapping must contain exactly one of `tags` or `uid`. Atlas tag selectors use exact tokens. If more than one tag is listed, rows matching **any** listed tag are selected (OR semantics); the configured chromatography and polarity further restrict the selection. For RT alignment, polarity is specified explicitly under `RT_ALIGNMENT.<CHROMATOGRAPHY>.ATLAS`. Setup records the selected tag(s) and resolved atlas UID in the project config snapshot. The curation notebook displays tags when used and always displays the input UID.
 
@@ -207,11 +206,11 @@ Each `ATLAS` mapping must contain exactly one of `tags` or `uid`. Atlas tag sele
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `owner` | string | `jgi` | Owner label used to determine the output directory path (`targeted_outputs/<owner>/<user>/<project>/`). |
-| `msms_refs_path` | string | `null` | Path to a custom `.jsonl` MS2 reference file. When set, overrides the main database reference spectra. |
+| `owner` | string | `jgi` | `jgi` or `egsb` (lowercased). Determines the raw data and output directory paths (`targeted_outputs/<owner>/<user>/<project>/`) and the filename rules used to [categorize runs](#lcms-file-categorization). |
+| `msms_refs_path` | string | `null` | Path to a custom JSON Lines MS2 reference file (one object per line with `database`, `polarity` (`positive`/`negative`), `inchi_key`, `mz`, `intensities`). When set, it is used instead of the main database `msms_refs` table. |
 | `msms_refs_db_filter` | string | `null` | Filter MS2 reference spectra by database name (e.g. `metatlas`). Applied to both file and database sources. |
 | `gdrive_subfolder` | string | `null` | Google Drive folder ID for optional output uploads. |
-| `max_workers` | int | `null` | Maximum number of parallel worker processes for data extraction. `null` uses the system default. |
+| `max_workers` | int | `null` | Maximum number of parallel worker processes for data extraction. `null` uses 2 workers; values are capped at the CPU count. |
 
 ---
 
@@ -221,9 +220,9 @@ Each `ATLAS` mapping must contain exactly one of `tags` or `uid`. Atlas tag sele
 |---|---|---|---|
 | `gui_require_all_evaluated` | bool | `true` | Require all compounds to have an MS2 note selection before the summary cell can run. |
 | `gui_max_ms2_markers` | int | `500` | Maximum MS2 scan markers (triangles) drawn on the EIC plot per compound. Scans at the same RT (to 0.001 min) share one marker; if more distinct RTs fall in the plotted span, the best-scoring are drawn and a warning is logged. The MS2 spectrum panel is not capped: every scan in the RT window can be stepped through, best hit score first. |
-| `gui_lcmsruns_colors` | dict | `{}` | Map from LCMS run category to color (e.g. `ISTD: blue`). Used to color-code run traces in the GUI. |
-| `gui_width` | float | `null` | Optional GUI width override in pixels. |
-| `gui_height` | float | `null` | Optional GUI height override in pixels. |
+| `gui_lcmsruns_colors` | dict | `{}` | Map from a filename substring (e.g. `ISTD`, `QC`) to a color. The first key found in a run's filename (case-insensitive) sets its trace color in the GUI and the summary identification figures; unmatched runs are gray. |
+| `gui_width` | float | `null` | Optional GUI width override in inches. |
+| `gui_height` | float | `null` | Optional GUI height override in inches. |
 | `note_options_overrides` | dict | `{}` | Override default note options for `ms1_notes`, `ms2_notes`, or `other_notes`. |
 
 ---
@@ -250,7 +249,6 @@ RT_ALIGNMENT:
       ms1_mz_tolerance_ppm: 5.0
       ms1_min_peak_intensity: 0
       ms1_min_num_points: 0
-      min_observations_per_compound: 1
       min_compounds_for_modeling: 2
       r2_threshold: 0.5
       exclude_inchikeys:
@@ -271,19 +269,18 @@ RT_ALIGNMENT:
 | `ms1_mz_tolerance_ppm` | float | `5.0` | m/z tolerance for EIC extraction (ppm). |
 | `ms1_min_peak_intensity` | float | `0.0` | Minimum peak intensity required for a compound to be included in model fitting. |
 | `ms1_min_num_points` | int | `0` | Minimum number of MS1 data points required across the peak window. |
-| `min_observations_per_compound` | int | `1` | Minimum number of LCMS runs in which a compound must be detected to be included in model fitting. |
 | `min_compounds_for_modeling` | int | `2` | Minimum number of compounds with observations needed before a model is fitted. |
-| `r2_threshold` | float | `0.5` | Minimum R² of the fitted model; runs that fall below this are rejected. |
+| `r2_threshold` | float | `0.5` | Minimum expected R² of the selected model; a warning is logged if the fit falls below it. |
 | `exclude_inchikeys` | list of strings | `[]` | InChIKeys of compounds to exclude from model fitting (e.g. compounds with erratic RT behaviour). |
 | `upload_to_gdrive` | bool | `false` | Upload RT alignment results to Google Drive after completion. |
 | `only_keep_data_in_feature` | bool | `true` | Only retain data points within the RT feature window (reduces memory usage). |
-| `remove_unided_compounds` | bool | `false` | Remove compounds with no detected signal from the alignment atlas. |
+| `rt_peak_source` | string | `median` | Which observed RT peaks the model is fitted to: `min`, `median` or `max` across the QC files, or the name of a single QC file. |
 
 ---
 
 ### `TARGETED_ANALYSES` section
 
-One entry per `CHROMATOGRAPHY / POLARITY / ANALYSIS_TYPE / ANALYSIS_NAME` combination. Under `ATLAS`, specify exactly one of `tags` or `uid`. Tags select corresponding compounds from the master atlas sheet; the resulting atlas is saved to the main database and referenced by UID downstream. A UID selects an existing main-database atlas directly.
+One entry per `CHROMATOGRAPHY / POLARITY / ATLAS_CATEGORY / ATLAS_NAME` combination. Under `ATLAS`, specify exactly one of `tags` or `uid`. Tags select corresponding compounds from the master atlas sheet; the resulting atlas is saved to the main database and referenced by UID downstream. A UID selects an existing main-database atlas directly.
 
 ```yaml
 TARGETED_ANALYSES:
@@ -308,7 +305,7 @@ TARGETED_ANALYSES:
             remove_unided_compounds: false
             remove_flagged_compounds: false
             only_keep_data_in_feature: false
-            apply_istd_curation_to_ema: true
+            apply_istd_curation_to_ref: true
             apply_cross_polarity_curation: false
             suggested_min_conf: 0.75
             atlas_extra_time: 0.5
@@ -345,10 +342,10 @@ ATLAS:
 | `create_curation_notebooks` | bool | `true` | Generate Jupyter notebooks for manual compound curation. |
 | `remove_unided_compounds` | bool | `true` | Remove compounds with no MS1 signal during auto identification. |
 | `remove_flagged_compounds` | bool | `true` | Remove compounds that were flagged as "remove" during manual GUI analysis. |
-| `apply_istd_curation_to_ema` | bool | `true` | Apply ISTD curation decisions to EMA compounds (propagate ISTD keep/remove flags). |
+| `apply_istd_curation_to_ref` | bool | `true` | Apply ISTD curation decisions to the same compounds in `REF`-category analyses of the same polarity. |
 | `apply_cross_polarity_curation` | bool | `true` | Apply curation decisions from one polarity to the same compound in the opposite polarity. |
-| `upload_to_gdrive` | bool | `false` | Upload summary outputs to Google Drive after completion. |
-| `skip_outputs` | list or null | `null` | List of output types to skip during summary generation. |
+| `upload_to_gdrive` | bool | `true` | Upload summary outputs to Google Drive after completion. |
+| `skip_outputs` | list or null | `null` | Output types to skip during summary generation: `final_id_sheet`, `id_figures`, `eic_thumbnails`, `tic_thumbnails`, `compound_metric_plots`, `boxplots`, `data_sheets`, `best_ms2_hits_csv`, `peak_height_filtered_csv`, `log_fold_changes_csv`, `metabomap`, `analysis_parquet`, `targeted_analysis_readme`. |
 
 **Run filtering**
 
@@ -356,7 +353,7 @@ ATLAS:
 
 | Parameter | Type | Description |
 |---|---|---|
-| `include_lcmsruns` | list of strings | LCMS run categories to be included for data extraction. Applied globally across all steps. When `null`, defaults to `EXPERIMENTAL`, `ISTD`, `EXCTRL`, `REFSTD`, `INJBL`. Categories are determined by substrings in filenames using the logic described in the section [below](#lcms-file-categorization). |
+| `include_lcmsruns` | list of strings | LCMS run categories to be included for data extraction. Applied globally across all steps. When `null`, all categories are included (`experimental`, `istd`, `exctrl`, `txctrl`, `refstd`, `injbl`, `qc`, `qc-c18qu`); use `exclude_lcmsruns.data_extraction` to drop e.g. QC runs. Categories are determined by substrings in filenames using the logic described in the section [below](#lcms-file-categorization). |
 | `exclude_lcmsruns` | dict of lists | Per-step exclusion filters. Keys are `data_extraction`, `gui`, `id_sheet`, `chromatograms`, `id_plots`, `data_sheets`. Each value is a list of LCMS run categories to exclude at that step. A step left blank or omitted uses its default (see below); give a list to override it, or `[]` to exclude nothing. |
 
 The `exclude_lcmsruns` step keys are:
@@ -413,18 +410,21 @@ The active RT window depends on the stage: the extraction window and then the fi
 
 ## LCMS File Categorization
 
-LCMS run categories are inferred from filename substrings in the following priority order:
+Each run's category is taken from fields of its file name (underscore-separated; field numbers count from 1). The chosen field is split on `-`, and the pattern must appear as whole, consecutive segments (case-insensitive). Rules are checked in order and the first match wins; the rule set depends on `GENERAL.owner`.
 
-| Category | Filename must contain (case-insensitive) | Example use |
-|---|---|---|
-| `qc` | `-QC` (but not `-QC-C18QU`) | Quality-control runs used for RT alignment |
-| `istd` | `-ISTD` | Internal standard runs |
-| `exctrl` | `EXCTRL-` or `TXCTRL-` | Extraction or treatment controls |
-| `injbl` | `-INJBL` or `BLANK` | Injection blank or solvent blank runs |
-| `refstd` | `-REFSTD` or `-STANDARD` | Reference standard runs |
-| `experimental` | *(none of the above)* | All other sample runs |
+| Owner | Order | Category | Field checked | Required segment(s) |
+|---|---|---|---|---|
+| `jgi` | 1 | `qc-c18qu` | run metadata (15) | `QC-C18QU` |
+| `jgi` | 2 | `qc` | run metadata (15) | `QC` |
+| `jgi` | 3 | `istd` | run metadata (15) | `ISTD` |
+| `jgi` | 4 | `injbl` | run metadata (15) | `InjBl` |
+| `jgi` | 5 | `exctrl` | sample name (13) | `ExCtrl` |
+| `jgi` | 6 | `refstd` | sample number (12) | `RefStd` |
+| `egsb` | 1–5 | `qc`, `istd`, `injbl`, `exctrl`, `txctrl` | sample name (13) | `QC`, `ISTD`, `InjBl`, `ExCtrl`, `TxCtrl` |
+| `egsb` | 6 | `refstd` | sample number (12) | `RefStd` |
+| both | last | `experimental` | — | no rule matched |
 
-The category names used in `include_lcmsruns` and `exclude_lcmsruns` are case-insensitive and match these category labels.
+The category names used in `include_lcmsruns` and `exclude_lcmsruns` are case-insensitive and must match these labels exactly. `RT_ALIGNMENT` `include_lcmsruns`/`exclude_lcmsruns` and `exclude_lcmsruns.data_extraction` also accept the polarity tokens `POS`, `NEG` and `FPS`. RT alignment always drops files whose names contain `c18qu`.
 
 ## Typical workflows
 
@@ -440,7 +440,7 @@ metatlas2.sh add-compounds --input_csv /path/to/compounds.csv
 # 3. Run the full pre-curation workflow
 metatlas2.sh run \
     --config /path/to/analysis.yaml \
-    --project MyProject \
+    --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
     --rt-align-num 0 \
     --analysis-num 0 \
     [--other-flags]
@@ -451,7 +451,7 @@ metatlas2.sh run \
 ```bash
 metatlas2.sh run \
     --config /path/to/analysis.yaml \
-    --project MyProject \
+    --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
     --rt-align-num 0 \
     --analysis-num 1 \
     --skip-rt-align
@@ -462,10 +462,10 @@ metatlas2.sh run \
 ```bash
 metatlas2.sh run \
     --config /path/to/analysis.yaml \
-    --project MyProject \
+    --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
     --rt-align-num 0 \
     --analysis-num 0 \
-    --analysis-subset HILIC-POS-ISTD-EMA,HILIC-POS-EMA-EMA
+    --analysis-subset HILICZ-POS-ISTD-ISTDsEtc,HILICZ-POS-REF-EMA
 ```
 
 ### Skipping manual curation (automated pipeline only, passed directly to analysis summary)
@@ -473,7 +473,7 @@ metatlas2.sh run \
 ```bash
 metatlas2.sh run \
     --config /path/to/analysis.yaml \
-    --project MyProject \
+    --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
     --rt-align-num 0 \
     --analysis-num 0 \
     --skip-curation
@@ -484,7 +484,7 @@ metatlas2.sh run \
 ```bash
 metatlas2.sh submit \
     --config /path/to/analysis.yaml \
-    --project MyProject \
+    --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
     --qos regular \
     --cpus 16 \
     --mem 128G \
@@ -497,7 +497,7 @@ metatlas2.sh submit \
 
 - Increment `--rt-align-num` whenever you want to redo the RT alignment from scratch while keeping previous results intact.
 - Increment `--analysis-num` to run another auto-identification pass under the same RT alignment (e.g., with different MS2 thresholds).
-- The `--analysis-subset` flag accepts polarity, analysis-type, and analysis-name triples separated by hyphens and commas (e.g. `HILIC-POS-REF-EMA,HILIC-NEG-REF-EMA`). These must match the `POLARITY`, analysis-type, and analysis-name keys in `TARGETED_ANALYSES` exactly (case-insensitive).
+- The `--analysis-subset` flag accepts `CHROM-POL-CATEGORY-NAME` entries separated by commas (e.g. `HILICZ-POS-REF-EMA,HILICZ-NEG-REF-EMA`). Each must match the chromatography, polarity, atlas-category and atlas-name keys of an entry in `TARGETED_ANALYSES` (case-insensitive); entries that match nothing are silently ignored.
 - If `use_existing_rt_alignment: true` is set in the config, the RT alignment stage reads the previously generated RT-aligned atlases, even if `--skip-rt-align` is not passed.
 - JupyterLab notebooks are generated in the `TGA<N>/<atlas_label>/` directory for manual curation analysis at the end of this workflow. Open them to manually curate identifications and export final results.
 - The `--skip-curation` flag is useful for automated pipelines where manual review is not required. It applies default curation decisions (keeping all auto-identified compounds) and runs the analysis summary immediately after auto-identification.

@@ -58,6 +58,7 @@ Layout:
 ```
 $METATLAS_DATA_DIR/
 ├── raw_data/<owner>/<project_name>/*.h5    # your raw data (owner = GENERAL.owner, jgi or egsb)
+├── configs/                                # every config/CSV you pass to metatlas2.sh
 ├── databases/
 │   ├── main_db/metatlas.duckdb             # downloaded from Zenodo on first run
 │   └── modelseed_db/modelseed.tsv          # downloaded on first use by the summary
@@ -92,9 +93,9 @@ The centralized atlas Google Sheet is not available off NERSC. A config that use
 - **Your own atlas**: add it to your local DB, then copy the UID it prints
   (see [add_atlases_to_db.md](add_atlases_to_db.md)):
   ```bash
-  metatlas2.sh add-atlases --config_path /path/to/my_atlases.yaml --custom
+  metatlas2.sh add-atlases --config_path my_atlases.yaml --custom
   ```
-  New compounds can be added the same way with `metatlas2.sh add-compounds --input_csv FILE`.
+  New compounds can be added the same way with `metatlas2.sh add-compounds --input_csv my_compounds.csv`.
 
 If a config refers to a UID that isn't in your DB, the workflow stops with an error that names the missing atlas.
 
@@ -114,14 +115,22 @@ cp ~/metatlas2/configs/example_configs/analyses/jgi_default_hilicz_config.yaml \
 - every `ATLAS` block: `uid: <atlas uid>` (and `polarity:` under `RT_ALIGNMENT`)
 - `upload_to_gdrive: false`, unless you set up Google Drive upload (see below)
 
-The config can live anywhere. If it is outside `$METATLAS_DATA_DIR`, its folder is mounted
-read-only into the container automatically.
+Files you pass to `metatlas2.sh` must be in `$METATLAS_DATA_DIR/configs/`, and you pass
+only the file name (or a path relative to that folder, such as `myproject/config.yaml`). This
+applies to `run --config`, `standards-annotation`/`add-atlases`/`add-msms-refs --config_path`,
+`add-compounds --input_csv`, `untargeted run --config` and `untargeted write-config FILE`.
+An absolute path, or a path containing `..`, is rejected with a message telling you where to move
+the file. The container sees only `$METATLAS_DATA_DIR`, and this rule keeps every file inside it.
+
+Paths written *inside* a file, such as the atlas files listed in an `add-atlases` config or
+`PROJECT.standards_input_file`, and `get-atlases`/`get-db-table --output_path`, are not rewritten:
+give them as absolute paths inside `$METATLAS_DATA_DIR`.
 
 ### 6. Run
 
 ```bash
 metatlas2.sh run \
-    --config  "${METATLAS_DATA_DIR}/configs/my_analysis_config.yaml" \
+    --config  my_analysis_config.yaml \
     --project 20260101_JGI_XX_000000_MYPROJECT_HILICZ_TESTXXXX \
     --rt-align-num 0 \
     --analysis-num 0
