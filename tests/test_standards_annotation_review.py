@@ -2103,3 +2103,26 @@ def test_gui_edits_new_draft_and_views_frozen_run_read_only(project, monkeypatch
     callbacks["save_and_exit"](1, {"compound_idx": 0, "checked_peaks": {"p3": True},
                                    "analyst_notes_by_chrom": {}})
     assert db.load_analyst_selections(project, 2)["peak_uid"].tolist() == ["p3"]
+
+
+def test_ema_prod_removed_outside_rt_window(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(deposit.logger, "warning", lambda message, *args: warnings.append(message % args))
+    rows = [
+        ("HILICZ", 0.79, "EMA-all;EMA-prod"), ("HILICZ", 0.8, "EMA-all;EMA-prod"),
+        ("HILICZ", 17.5, "x;EMA-prod;EMA-all"), ("HILICZ", 17.6, "x;EMA-prod;EMA-all"),
+        ("C18", 0.49, "EMA-all;EMA-prod"), ("C18", 10.0, "EMA-all;EMA-prod"),
+        ("C18", 10.01, "EMA-all;EMA-prod"), ("C18", 12.0, "EMA-all"), ("OTHER", 50.0, "EMA-all;EMA-prod"),
+    ]
+    atlas = pd.DataFrame([
+        {"label": f"c{i}", "adduct": "[M+H]+", "chromatography": chrom, "rt_peak": rt, "tags": tags}
+        for i, (chrom, rt, tags) in enumerate(rows)
+    ])
+    result = deposit.enforce_ema_prod_rt_windows(atlas)
+    assert result["tags"].tolist() == [
+        "EMA-all", "EMA-all;EMA-prod", "x;EMA-prod;EMA-all", "x;EMA-all",
+        "EMA-all", "EMA-all;EMA-prod", "EMA-all", "EMA-all", "EMA-all;EMA-prod",
+    ]
+    assert atlas["tags"].tolist() == [tags for _, _, tags in rows]  # input not modified
+    assert len(warnings) == 4 and all("EMA-prod" in w for w in warnings)
+    assert "c0" in warnings[0] and "0.790" in warnings[0]

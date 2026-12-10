@@ -51,9 +51,20 @@ from metatlas2.standards_annotation.standards_annotation_db import (
     MSMS_LINK_COLUMNS,
 )
 from metatlas2.standards_annotation.standards_annotation_review import deposit_dir
-from metatlas2.standards_annotation.standards_annotation_tools import STANDARD_CE_LABELS, final_peak_tags
+from metatlas2.standards_annotation.standards_annotation_tools import (
+    EMA_PROD_TAG,
+    STANDARD_CE_LABELS,
+    final_peak_tags,
+    split_tags,
+)
 
 logger = get_logger("deposit_ref_standards_atlas_and_msms_refs")
+
+# Allowed rt_peak window (min) per chromatography for EMA-prod atlas rows.
+EMA_PROD_RT_WINDOWS: dict[str, tuple[float, float]] = {
+    "HILICZ": (0.8, 17.5),
+    "C18": (0.5, 10.0),
+}
 
 __all__ = [
     "ATLAS_COLUMNS", "MSMS_COLUMNS", "run_atlas_and_msms_deposit", "create_deposit_preview",
@@ -299,6 +310,31 @@ def build_deposit_entries(source: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFr
 # ---------------------------------------------------------------------------
 # Preview files
 # ---------------------------------------------------------------------------
+
+def enforce_ema_prod_rt_windows(atlas: pd.DataFrame) -> pd.DataFrame:
+    """Drop ``EMA-prod`` from atlas rows whose ``rt_peak`` is outside the
+    chromatography's window (see :data:`EMA_PROD_RT_WINDOWS`), with a warning.
+
+    Rows of other chromatographies, and rows without ``EMA-prod``, are unchanged.
+    """
+    atlas = atlas.copy()
+    for index, row in atlas.iterrows():
+        window = EMA_PROD_RT_WINDOWS.get(_text(row["chromatography"]).strip().upper())
+        tags = split_tags(row["tags"])
+        if window is None or EMA_PROD_TAG not in tags:
+            continue
+        rt_peak = float(row["rt_peak"])
+        low, high = window
+        if low <= rt_peak <= high:
+            continue
+        atlas.at[index, "tags"] = ";".join(tag for tag in tags if tag != EMA_PROD_TAG)
+        logger.warning(
+            "Removing %s tag from %s (%s %s): rt_peak %.3f is outside the %s window %.1f-%.1f min",
+            EMA_PROD_TAG, _text(row["label"]), _text(row["adduct"]), _text(row["chromatography"]),
+            rt_peak, _text(row["chromatography"]), low, high,
+        )
+    return atlas
+
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -624,6 +660,8 @@ def _start_deposit(
     generated_atlas, generated_msms = sadb.load_deposit_rows(db_path, deposit_id, "generated")
     atlas, atlas_changes, atlas_removed = _diff("atlas", atlas, generated_atlas, atlas_path)
     msms, msms_changes, msms_removed = _diff("msms", msms, generated_msms, msms_path)
+    # Last check before upload: EMA-prod only for peaks inside the RT window.
+    atlas = enforce_ema_prod_rt_windows(atlas)
     changes = pd.DataFrame(
         atlas_changes + msms_changes,
         columns=["file", "sa_entry_id", "change_type", "column_name", "old_value", "new_value"],

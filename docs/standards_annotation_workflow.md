@@ -189,7 +189,10 @@ Atlas tags and `chem_source` are set per row in the input CSV (`tags` and
 are its input-CSV tags plus `EMA-all`, plus `EMA-prod` if it was flagged in the
 GUI. These are separate from the QC atlas selector
 `RT_ALIGNMENT.<chrom>.ATLAS.tags`. Both columns can still be edited manually in
-the atlas preview before uploading.
+the atlas preview before uploading. As a final check before upload (non-dry-run
+deposit), `EMA-prod` is removed, with a warning, from any atlas row whose
+`rt_peak` is outside its chromatography's window: HILICZ 0.8–17.5 min, C18
+0.5–10.0 min.
 
 The `GDRIVE.root_folder_id` parameter is pre-set to the ID of the shared
 `JGI_Metabolomics_Projects` folder. The summary, alignment, and deposit stages each 
