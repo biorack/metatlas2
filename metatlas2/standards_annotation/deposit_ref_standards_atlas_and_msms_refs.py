@@ -51,7 +51,7 @@ from metatlas2.standards_annotation.standards_annotation_db import (
     MSMS_LINK_COLUMNS,
 )
 from metatlas2.standards_annotation.standards_annotation_review import deposit_dir
-from metatlas2.standards_annotation.standards_annotation_tools import STANDARD_CE_LABELS
+from metatlas2.standards_annotation.standards_annotation_tools import STANDARD_CE_LABELS, final_peak_tags
 
 logger = get_logger("deposit_ref_standards_atlas_and_msms_refs")
 
@@ -211,10 +211,19 @@ def _text(value: Any) -> str:
     return str(value)
 
 
-def build_deposit_entries(
-    source: pd.DataFrame, chem_source: str = "",
-) -> tuple[pd.DataFrame, pd.DataFrame]:
+def _flag(value: Any) -> bool:
+    """Return a missing-safe boolean (DuckDB/pandas NA -> False)."""
+    try:
+        return bool(value) and not pd.isna(value)
+    except (TypeError, ValueError):
+        return bool(value)
+
+
+def build_deposit_entries(source: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Build atlas and MS/MS reference rows from :func:`load_deposit_source` rows.
+
+    ``chem_source`` comes from each peak's input-CSV row; ``tags`` are the
+    input-CSV tags plus ``EMA-all`` (and ``EMA-prod`` when flagged in the GUI).
 
     Returns:
         ``(atlas, msms)``: atlas has ``sa_peak_uid`` + ATLAS_COLUMNS; msms has
@@ -244,9 +253,9 @@ def build_deposit_entries(
             "rt_min": _number(row["rt_min_aligned"], "aligned RT min", row_number),
             "rt_max": _number(row["rt_max_aligned"], "aligned RT max", row_number),
             "mz_tolerance": 5.0, "chromatography": _text(row["chromatography"]), "polarity": polarity,
-            "identification_notes": notes, "chem_source": chem_source,
+            "identification_notes": notes, "chem_source": _text(row.get("chem_source")),
             "lcmsrun_source": Path(_text(row["filename"])).name,
-            "date_created": date, "date_modified": date, "tags": _text(row["tags"]),
+            "date_created": date, "date_modified": date, "tags": final_peak_tags(row.get("input_tags"), _flag(row.get("ema_prod"))),
         })
         scans_by_ce: dict[str, dict] = {}
         for scan in row.get("ms2_scans") or []:
@@ -337,10 +346,9 @@ def create_deposit_preview(
             "Deposit(s) %s of this project were already deposited; depositing again may duplicate "
             "sheet rows and MS/MS references.", done,
         )
-    chem_source = str(config["project"].get("chem_source", "") or "")
     if not sadb.has_deposit_entries(db_path, alignment_run_id):
         source = sadb.load_deposit_source(db_path, alignment_run_id)
-        atlas, msms = build_deposit_entries(source, chem_source=chem_source)
+        atlas, msms = build_deposit_entries(source)
         sadb.save_generated_entries(db_path, alignment_run_id, atlas, msms)
         logger.info(f"Generated deposit content for alignment run {alignment_run_id} from the project database")
     else:
@@ -348,6 +356,11 @@ def create_deposit_preview(
     atlas, msms = sadb.load_deposit_entries(db_path, alignment_run_id)
     if atlas.empty:
         raise ValueError(f"Alignment run {alignment_run_id} has no atlas rows to deposit.")
+    # Record of the (per-row) chemical sources in this deposit
+    chem_source = "; ".join(sorted({
+        str(value).strip() for value in atlas["chem_source"]
+        if not pd.isna(value) and str(value).strip()
+    }))
 
     deposit_id = sadb.next_deposit_id(db_path)
     directory = deposit_dir(Path(alignment["output_dir"]), deposit_id)

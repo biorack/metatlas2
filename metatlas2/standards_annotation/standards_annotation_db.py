@@ -16,7 +16,7 @@ Extraction layer (written once by ``standards-annotation``; never modified by re
 
 Annotation runs (one per review iteration; ``draft`` until summarized, then ``frozen``):
   sa_annotation_runs    — run number, status, dates, output directory, GUI checkpoint
-  sa_run_selections     — selected peaks and analyst notes per run
+  sa_run_selections     — selected peaks, analyst notes and EMA-prod flag per run
   sa_run_no_good_peaks  — explicit no-good-peaks choices per run
   sa_run_compound_notes — analyst notes per run, compound and chromatography
   sa_run_state          — per-run (compound_uid, chromatography) annotation status
@@ -200,7 +200,9 @@ def create_project_db(db_path: str) -> None:
                 rt_min                 REAL,
                 rt_max                 REAL,
                 collision_energy_label TEXT DEFAULT '',
-                annotation_notes       TEXT DEFAULT ''
+                annotation_notes       TEXT DEFAULT '',
+                tags                   TEXT NOT NULL DEFAULT 'EMA-all',
+                chem_source            TEXT DEFAULT ''
             )
         """)
 
@@ -366,6 +368,7 @@ def _create_review_tables(conn: duckdb.DuckDBPyConnection) -> None:
             analyst_notes     TEXT DEFAULT '',
             selected_by       TEXT,
             selected_at       TEXT,
+            ema_prod          BOOLEAN NOT NULL DEFAULT FALSE,
             PRIMARY KEY (annotation_run_id, peak_uid)
         )
     """)
@@ -706,12 +709,14 @@ def save_extraction_to_db(
                         float(row.get("rt_max", 20.0)),
                         str(row.get("collision_energy_label", "")),
                         str(row.get("annotation_notes", "")),
+                        str(row.get("tags", "") or "EMA-all"),
+                        str(row.get("chem_source", "") or ""),
                     ))
                 if target_rows:
                     conn.executemany(
                         """
                         INSERT OR IGNORE INTO sa_extraction_targets VALUES (
-                            ?, ?, ?, ?, ?, ?, ?, ?
+                            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                         )
                         """,
                         target_rows,
@@ -822,6 +827,8 @@ def load_extraction_from_db(
                 t.rt_max,
                 t.collision_energy_label,
                 t.annotation_notes,
+                t.tags,
+                t.chem_source,
                 c.compound_name,
                 c.inchi_key,
                 c.smiles,
@@ -1293,7 +1300,7 @@ def _create_annotation_run(conn: duckdb.DuckDBPyConnection, parent_run_id: int |
         )
         return run_id
     for table, columns in (
-        ("sa_run_selections", "peak_uid, analyst_notes, selected_by, selected_at"),
+        ("sa_run_selections", "peak_uid, analyst_notes, selected_by, selected_at, ema_prod"),
         ("sa_run_no_good_peaks", "compound_name, chromatography, polarity"),
         ("sa_run_compound_notes", "compound_name, chromatography, analyst_notes"),
         ("sa_run_state", "compound_uid, chromatography, annotation_status, last_updated"),
@@ -1473,7 +1480,7 @@ def replace_compound_selections(
     db_path: str,
     compound_name: str,
     compound_uids: list[str],
-    selections: list[tuple[str, str]],
+    selections: list[tuple[str, str] | tuple[str, str, bool]],
     notes_by_chrom: dict[str, str],
     chromatographies: list[str],
     resume_compound: str | None = None,
@@ -1492,7 +1499,11 @@ def replace_compound_selections(
     """
     if not compound_uids:
         raise ValueError("Cannot save selections: compound has no database identities.")
-    if len({uid for uid, _ in selections}) != len(selections):
+    # Each selection is (peak_uid, analyst_notes[, ema_prod]).
+    selections = [
+        (str(sel[0]), sel[1], bool(sel[2]) if len(sel) > 2 else False) for sel in selections
+    ]
+    if len({uid for uid, *_ in selections}) != len(selections):
         raise ValueError("Cannot save duplicate selected peak UIDs.")
     prov = get_provenance()
     with duckdb.connect(str(db_path)) as conn:
@@ -1514,7 +1525,7 @@ def replace_compound_selections(
                     [*compound_uids, compound_name, run_id],
                 ).fetchall()
             }
-            missing = {uid for uid, _ in selections} - valid.keys()
+            missing = {uid for uid, *_ in selections} - valid.keys()
             if missing:
                 raise ValueError(f"Selected peaks not found for this compound: {sorted(missing)}")
             no_good = set(no_good_peaks or [])
@@ -1527,7 +1538,7 @@ def replace_compound_selections(
             }
             if no_good - groups:
                 raise ValueError(f"Invalid no-good-peaks groups: {sorted(no_good - groups)}")
-            conflicts = no_good & {valid[uid] for uid, _ in selections}
+            conflicts = no_good & {valid[uid] for uid, *_ in selections}
             if conflicts:
                 raise ValueError(f"No-good-peaks choices conflict with selected peaks: {sorted(conflicts)}")
             conn.execute(
@@ -1537,8 +1548,11 @@ def replace_compound_selections(
             )
             if selections:
                 conn.executemany(
-                    "INSERT INTO sa_run_selections VALUES (?, ?, ?, ?, ?)",
-                    [(run_id, uid, notes, prov["analyst"], prov["timestamp"]) for uid, notes in selections],
+                    "INSERT INTO sa_run_selections VALUES (?, ?, ?, ?, ?, ?)",
+                    [
+                        (run_id, uid, notes, prov["analyst"], prov["timestamp"], ema_prod)
+                        for uid, notes, ema_prod in selections
+                    ],
                 )
             conn.execute(
                 "DELETE FROM sa_run_no_good_peaks WHERE annotation_run_id = ? AND compound_name = ?",
@@ -1669,8 +1683,8 @@ def validate_annotation_choices(db_path: str, annotation_run_id: int | None = No
 def load_analyst_selections(db_path: str, annotation_run_id: int | None = None) -> pd.DataFrame:
     """Load an annotation run's selections joined with peak metadata.
 
-    Returns all ``sa_peaks`` columns plus ``analyst_notes``, ``selected_by``
-    and ``selected_date``. Returns an empty DataFrame if there is no run.
+    Returns all ``sa_peaks`` columns plus ``analyst_notes``, ``selected_by``,
+    ``selected_date`` and ``ema_prod``. Returns an empty DataFrame if there is no run.
     """
     if not Path(db_path).exists():
         raise FileNotFoundError(f"Project database not found: {db_path}")
@@ -1679,7 +1693,8 @@ def load_analyst_selections(db_path: str, annotation_run_id: int | None = None) 
             run_id = _resolve_run(conn, annotation_run_id)
             return conn.execute(
                 """
-                SELECT p.*, s.analyst_notes, s.selected_by, s.selected_at AS selected_date
+                SELECT p.*, s.analyst_notes, s.selected_by, s.selected_at AS selected_date,
+                       s.ema_prod
                 FROM sa_run_selections s
                 JOIN sa_peaks p ON s.peak_uid = p.peak_uid
                 WHERE s.annotation_run_id = ?
@@ -1720,7 +1735,8 @@ def load_selected_peaks_with_ms2(
                     p.polarity, p.chromatography, p.collision_energy_label, p.filename,
                     p.mz_rt_uid, p.mz_theoretical, p.rt_peak, p.rt_min, p.rt_max,
                     p.peak_intensity, p.mz_observed, p.peak_num, p.is_manual,
-                    s.analyst_notes, c.smiles, c.inchi, t.annotation_notes
+                    s.analyst_notes, s.ema_prod, c.smiles, c.inchi, t.annotation_notes,
+                    t.tags AS input_tags, t.chem_source
                 FROM sa_run_selections s
                 JOIN sa_peaks p ON s.peak_uid = p.peak_uid
                 JOIN sa_compounds c ON p.compound_uid = c.compound_uid
@@ -1996,8 +2012,9 @@ def load_deposit_source(db_path: str, alignment_run_id: int) -> pd.DataFrame:
 
     One row per aligned peak (in alignment output order) with aligned RTs,
     peak and compound identity, structures, the annotation run's analyst
-    notes, input annotation notes, the run's atlas tags, and an
-    ``ms2_scans`` list from ``sa_peak_ms2``.
+    notes and EMA-prod flag, the input row's annotation notes, tags
+    (``input_tags``) and ``chem_source``, and an ``ms2_scans`` list from
+    ``sa_peak_ms2``.
     """
     with duckdb.connect(str(db_path), read_only=True) as conn:
         params = {"aid": int(alignment_run_id)}
@@ -2008,7 +2025,9 @@ def load_deposit_source(db_path: str, alignment_run_id: int) -> pd.DataFrame:
                    p.filename, p.mz_theoretical, c.smiles, c.inchi,
                    COALESCE(s.analyst_notes, '') AS analyst_notes,
                    COALESCE(t.annotation_notes, '') AS annotation_notes,
-                   r.tags
+                   COALESCE(t.tags, '') AS input_tags,
+                   COALESCE(t.chem_source, '') AS chem_source,
+                   COALESCE(s.ema_prod, FALSE) AS ema_prod
             FROM sa_aligned_peaks a
             JOIN sa_alignment_runs r USING (alignment_run_id)
             JOIN sa_peaks p ON p.peak_uid = a.peak_uid

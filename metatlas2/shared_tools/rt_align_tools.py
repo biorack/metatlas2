@@ -187,12 +187,13 @@ def format_model_equation(model_info: dict) -> str:
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-def _build_all_three_models(X: np.ndarray, y: np.ndarray) -> dict[str, dict]:
-    """Build linear, polynomial (degree-2), and median-offset models.
+def _build_all_three_models(X: np.ndarray, y: np.ndarray, poly_degree: int = 2) -> dict[str, dict]:
+    """Build linear, polynomial (degree *poly_degree*), and median-offset models.
 
     Args:
-        X: 1-D array of atlas RT values.
-        y: 1-D array of observed RT values (one per compound).
+        X: 1-D array of atlas RT values (measured RT for reverse models).
+        y: 1-D array of observed RT values (atlas RT for reverse models).
+        poly_degree: Degree of the polynomial model.
 
     Returns:
         Dict keyed by ``"linear"``, ``"polynomial"``, ``"median_offset"``.
@@ -200,7 +201,7 @@ def _build_all_three_models(X: np.ndarray, y: np.ndarray) -> dict[str, dict]:
     linear_model = build_linear_model(X, y)
     linear_model['equation'] = format_model_equation(linear_model)
 
-    polynomial_model = build_polynomial_model(X, y, degree=2)
+    polynomial_model = build_polynomial_model(X, y, degree=poly_degree)
     polynomial_model['equation'] = format_model_equation(polynomial_model)
 
     median_offset_model = build_median_offset_model(X, y)
@@ -388,10 +389,18 @@ def _composite_peak_rts(
     return pd.DataFrame(rows)
 
 
+def _rt_axes(reverse: bool) -> tuple[str, str]:
+    """Return the (X, y) modeling columns for forward or reverse alignment."""
+    return ('exp_rt_peak', 'atlas_rt_peak') if reverse else ('atlas_rt_peak', 'exp_rt_peak')
+
+
 def _build_models_for_df(
     df: pd.DataFrame,
     min_compounds: int,
     compounds_used: list[str] | None = None,
+    *,
+    reverse: bool = False,
+    poly_degree: int = 2,
 ) -> dict[str, dict] | None:
     """Fit all three model types for a single modeling DataFrame.
 
@@ -401,6 +410,9 @@ def _build_models_for_df(
         min_compounds:    Minimum number of compounds required to fit a model.
         compounds_used:   Optional list of compound UIDs to attach to each
                           model dict.
+        reverse:          Fit measured RT -> atlas RT (reverse alignment)
+                          instead of atlas RT -> measured RT.
+        poly_degree:      Degree of the polynomial model.
 
     Returns:
         Dict ``{"linear": ..., "polynomial": ..., "median_offset": ...}``
@@ -409,11 +421,12 @@ def _build_models_for_df(
     if df.empty or len(df) < min_compounds:
         return None
 
-    X = df['atlas_rt_peak'].values
-    y = df['exp_rt_peak'].values
+    x_col, y_col = _rt_axes(reverse)
+    X = df[x_col].values
+    y = df[y_col].values
 
     uid_list = compounds_used if compounds_used is not None else df['compound_uid'].tolist()
-    models = _build_all_three_models(X, y)
+    models = _build_all_three_models(X, y, poly_degree=poly_degree)
     for m in models.values():
         m['compounds_used_for_modeling'] = uid_list
     return models
@@ -548,12 +561,21 @@ _MODEL_LABELS = {
 }
 
 
+def _model_label(model_type: str, poly_degree: int = 2) -> str:
+    if model_type == 'polynomial':
+        return f"Polynomial (deg {poly_degree})"
+    return _MODEL_LABELS[model_type]
+
+
 def _draw_facet(
     ax: plt.Axes,
     df: pd.DataFrame,
     models: dict[str, dict] | None,
     title: str,
     show_legend: bool = True,
+    *,
+    reverse: bool = False,
+    poly_degree: int = 2,
 ) -> None:
     """Draw one facet (subplot) of the RTAlignment-All figure.
 
@@ -568,6 +590,9 @@ def _draw_facet(
                      ``None`` when there are insufficient data.
         title:       Subplot title string.
         show_legend: Whether to draw the legend on this axes.
+        reverse:     Plot measured RT (x) vs atlas RT (y), matching reverse
+                     models.
+        poly_degree: Polynomial degree shown in the legend label.
     """
     if df is None or df.empty:
         ax.text(0.5, 0.5, 'No data', ha='center', va='center',
@@ -575,9 +600,10 @@ def _draw_facet(
         ax.set_title(title, fontsize=9)
         return
 
-    df_sorted = df.sort_values('atlas_rt_peak')
-    x_vals = df_sorted['atlas_rt_peak'].values
-    y_vals = df_sorted['exp_rt_peak'].values
+    x_col, y_col = _rt_axes(reverse)
+    df_sorted = df.sort_values(x_col)
+    x_vals = df_sorted[x_col].values
+    y_vals = df_sorted[y_col].values
 
     ax.scatter(x_vals, y_vals, s=30, c='black', alpha=0.7, zorder=3, label='RT Peak')
 
@@ -593,13 +619,17 @@ def _draw_facet(
                 continue
             y_line = _apply_rt_model(x_line, m)
             r2_val = m.get('r2', float('nan'))
-            label = f"{_MODEL_LABELS[mt]} (R²={r2_val:.3f})"
+            label = f"{_model_label(mt, poly_degree)} (R²={r2_val:.3f})"
             ax.plot(x_line, y_line,
                     color=_MODEL_COLORS[mt], linewidth=1.5,
                     label=label, zorder=2)
 
-    ax.set_xlabel('Atlas RT (min)', fontsize=8)
-    ax.set_ylabel('RT Peak (min)', fontsize=8)
+    if reverse:
+        ax.set_xlabel('Measured QC RT (min)', fontsize=8)
+        ax.set_ylabel('Atlas RT (min)', fontsize=8)
+    else:
+        ax.set_xlabel('Atlas RT (min)', fontsize=8)
+        ax.set_ylabel('RT Peak (min)', fontsize=8)
     ax.set_title(title, fontsize=9)
     ax.tick_params(labelsize=7)
     ax.grid(True, alpha=0.25)
@@ -629,23 +659,58 @@ def visualize_rt_alignment_all(rt_align_obj: "RTAlign", save_plot: bool = True) 
         save_plot:    When ``True`` (default) the figure is saved to
                       ``rt_alignment_results_dir/RTAlignment-All.pdf``.
     """
-    logger.info("Plotting RTAlignment-All figure...")
+    rt_peak_source = rt_align_obj.rt_alignment_params.get('rt_peak_source', 'median')
+    rt_model_source = rt_align_obj.rt_alignment_params.get('model_type', 'polynomial')
+    pdf_path = (
+        Path(rt_align_obj.paths['rt_alignment_results_dir'])
+        / f"RTAlignment-All__{rt_align_obj.project_name}.pdf"
+    )
+    plot_rt_alignment_all(
+        per_file_models=getattr(rt_align_obj, 'per_file_models', {}),
+        composite_models=getattr(rt_align_obj, 'composite_models', {}),
+        per_file_dfs=getattr(rt_align_obj, 'per_file_modeling_data', {}),
+        composite_dfs=getattr(rt_align_obj, 'composite_modeling_data', {}),
+        pdf_path=pdf_path if save_plot else None,
+        title=f'All RT Alignment Modes (Current: {rt_model_source} fit to {rt_peak_source})',
+    )
 
-    per_file_models: dict[str, dict] = getattr(rt_align_obj, 'per_file_models', {})
-    composite_models: dict[str, dict] = getattr(rt_align_obj, 'composite_models', {})
-    per_file_dfs: dict[str, pd.DataFrame] = getattr(rt_align_obj, 'per_file_modeling_data', {})
-    composite_dfs: dict[str, pd.DataFrame] = getattr(rt_align_obj, 'composite_modeling_data', {})
-    output_dir = rt_align_obj.paths['rt_alignment_results_dir']
+
+def plot_rt_alignment_all(
+    per_file_models: dict[str, dict | None],
+    composite_models: dict[str, dict | None],
+    per_file_dfs: dict[str, pd.DataFrame],
+    composite_dfs: dict[str, pd.DataFrame],
+    pdf_path: str | Path | None,
+    title: str,
+    *,
+    reverse: bool = False,
+    poly_degree: int = 2,
+    raise_on_error: bool = False,
+) -> Path | None:
+    """Draw the RTAlignment-All grid: one facet per QC file, then min/median/max.
+
+    Args:
+        per_file_models:  ``{filename: {model_type: model} | None}``.
+        composite_models: ``{"min"|"median"|"max": {model_type: model} | None}``.
+        per_file_dfs:     ``{filename: modeling DataFrame}``.
+        composite_dfs:    ``{"min"|"median"|"max": modeling DataFrame}``.
+        pdf_path:         Where to save the PDF; ``None`` only draws it.
+        title:            Figure suptitle.
+        reverse:          Facets show measured RT (x) vs atlas RT (y), for
+                          reverse (measured -> atlas) models.
+        poly_degree:      Polynomial degree shown in the legend.
+        raise_on_error:   Re-raise save errors instead of only logging them.
+
+    Returns:
+        The saved PDF path, or ``None`` if nothing was saved.
+    """
+    logger.info("Plotting RTAlignment-All figure...")
 
     filenames_sorted = sorted(per_file_models.keys())
     composite_keys = ['min', 'median', 'max']
 
     panels = filenames_sorted + composite_keys
     n_panels = len(panels)
-
-    if n_panels == 0:
-        logger.warning("No per-file or composite models found; skipping RTAlignment-All plot.")
-        return
 
     # Layout: try to keep roughly square grid
     n_cols = min(n_panels, 4)
@@ -657,58 +722,59 @@ def visualize_rt_alignment_all(rt_align_obj: "RTAlign", save_plot: bool = True) 
         squeeze=False,
         constrained_layout=True,
     )
+    try:
+        for idx, panel_key in enumerate(panels):
+            row, col = divmod(idx, n_cols)
+            ax = axes[row][col]
 
-    for idx, panel_key in enumerate(panels):
-        row, col = divmod(idx, n_cols)
-        ax = axes[row][col]
+            if panel_key in filenames_sorted:
+                df = per_file_dfs.get(panel_key)
+                models = per_file_models.get(panel_key)
+                short_name = fpf.get_filename_header_labels(panel_key)
+                facet_title = f"{short_name.get('short_samplename', panel_key)}"
+            else:
+                df = composite_dfs.get(panel_key)
+                models = composite_models.get(panel_key)
+                facet_title = f"Composite — {panel_key.capitalize()}"
 
-        if panel_key in filenames_sorted:
-            df = per_file_dfs.get(panel_key)
-            models = per_file_models.get(panel_key)
-            short_name = fpf.get_filename_header_labels(panel_key)
-            title = f"{short_name.get('short_samplename', panel_key)}"
-        else:
-            df = composite_dfs.get(panel_key)
-            models = composite_models.get(panel_key)
-            title = f"Composite — {panel_key.capitalize()}"
+            _draw_facet(ax, df, models, facet_title, show_legend=(idx == 0),
+                        reverse=reverse, poly_degree=poly_degree)
 
-        _draw_facet(ax, df, models, title, show_legend=(idx == 0))
+        # Hide any unused axes
+        for idx in range(n_panels, n_rows * n_cols):
+            row, col = divmod(idx, n_cols)
+            axes[row][col].set_visible(False)
 
-    # Hide any unused axes
-    for idx in range(n_panels, n_rows * n_cols):
-        row, col = divmod(idx, n_cols)
-        axes[row][col].set_visible(False)
+        # Shared legend for model colours (placed outside the grid)
+        from matplotlib.lines import Line2D
+        legend_elements = [
+            Line2D([0], [0], color=_MODEL_COLORS['linear'],        linewidth=2, label='Linear'),
+            Line2D([0], [0], color=_MODEL_COLORS['polynomial'],    linewidth=2,
+                   label=_model_label('polynomial', poly_degree)),
+            Line2D([0], [0], color=_MODEL_COLORS['median_offset'], linewidth=2, label='Median Offset'),
+            Line2D([0], [0], color='black', marker='o', linestyle='None', markersize=5, label='RT Peak'),
+            Line2D([0], [0], color='black', linestyle='--', alpha=0.4, linewidth=1, label='1:1'),
+        ]
+        fig.legend(handles=legend_elements, loc='lower center',
+                   ncol=5, fontsize=9, frameon=True,
+                   bbox_to_anchor=(0.5, -0.02))
+        fig.suptitle(title, fontsize=13, fontweight='bold')
 
-    # Shared legend for model colours (placed outside the grid)
-    from matplotlib.lines import Line2D
-    legend_elements = [
-        Line2D([0], [0], color=_MODEL_COLORS['linear'],        linewidth=2, label='Linear'),
-        Line2D([0], [0], color=_MODEL_COLORS['polynomial'],    linewidth=2, label='Polynomial (deg 2)'),
-        Line2D([0], [0], color=_MODEL_COLORS['median_offset'], linewidth=2, label='Median Offset'),
-        Line2D([0], [0], color='black', marker='o', linestyle='None', markersize=5, label='RT Peak'),
-        Line2D([0], [0], color='black', linestyle='--', alpha=0.4, linewidth=1, label='1:1'),
-    ]
-    fig.legend(handles=legend_elements, loc='lower center',
-               ncol=5, fontsize=9, frameon=True,
-               bbox_to_anchor=(0.5, -0.02))
-
-    rt_peak_source = rt_align_obj.rt_alignment_params.get('rt_peak_source', 'median')
-    rt_model_source = rt_align_obj.rt_alignment_params.get('model_type', 'polynomial')
-    fig.suptitle(
-        f'All RT Alignment Modes (Current: {rt_model_source} fit to {rt_peak_source})',
-        fontsize=13, fontweight='bold',
-    )
-
-    if save_plot:
+        if pdf_path is None:
+            return None
         try:
-            plot_save_dir = Path(output_dir)
-            plot_save_dir.mkdir(parents=True, exist_ok=True)
-            pdf_path = plot_save_dir / f"RTAlignment-All__{rt_align_obj.project_name}.pdf"
-            plt.savefig(pdf_path, bbox_inches='tight')
+            pdf_path = Path(pdf_path)
+            pdf_path.parent.mkdir(parents=True, exist_ok=True)
+            fig.savefig(pdf_path, bbox_inches='tight')
             logger.info(f"RTAlignment-All plot saved to {pdf_path}")
-            plt.close()
+            return pdf_path
         except Exception as e:
             logger.error(f"Error saving RTAlignment-All plot: {e}")
+            if raise_on_error:
+                raise
+            return None
+    finally:
+        plt.close(fig)
 
 
 def build_rt_alignment_model(

@@ -28,6 +28,38 @@ logger = lcf.get_logger("standards_annotation_tools")
 
 STANDARD_CE_LABELS = ("CE102040", "CE205060")
 
+DEFAULT_ATLAS_TAG = "EMA-all"
+EMA_PROD_TAG = "EMA-prod"
+
+
+def split_tags(value: Any) -> list[str]:
+    """Split a ``;``-separated tag string into unique, trimmed tags (input order)."""
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return []
+    tags: list[str] = []
+    for tag in str(value).split(";"):
+        tag = tag.strip()
+        if tag and tag not in tags:
+            tags.append(tag)
+    return tags
+
+
+def normalize_input_tags(value: Any) -> str:
+    """Normalize an input-CSV ``tags`` cell; a blank cell becomes ``EMA-all``."""
+    return ";".join(split_tags(value)) or DEFAULT_ATLAS_TAG
+
+
+def final_peak_tags(input_tags: Any, ema_prod: bool = False) -> str:
+    """Return the atlas tags of a selected peak.
+
+    The input-CSV tags, plus ``EMA-all`` (always), plus ``EMA-prod`` when the
+    analyst flagged the peak in the GUI; de-duplicated, joined with ``;``.
+    """
+    tags = split_tags(input_tags)
+    extra = [DEFAULT_ATLAS_TAG] + ([EMA_PROD_TAG] if ema_prod else [])
+    tags += [tag for tag in extra if tag not in tags]
+    return ";".join(tags)
+
 
 def _make_compound_uid(compound_name: str, adduct: str) -> str:
     """Return a deterministic UUID for a (compound_name, adduct) pair.
@@ -158,7 +190,8 @@ def build_standards_lcmsrun_table(
         ``compound_uid``, ``mz_rt_uid``, ``compound_name``, ``inchi_key``,
         ``smiles``, ``inchi``, ``exact_mass``, ``adduct``, ``mz_theoretical``,
         ``polarity``, ``chromatography``, ``rt_min``, ``rt_max``,
-        ``file_path``, ``filename``, ``annotation_notes``.
+        ``file_path``, ``filename``, ``annotation_notes``, ``tags``,
+        ``chem_source``.
     """
     project = config["project"]
     include_polarities = project.get("include_polarities", ["POS", "NEG"])
@@ -172,6 +205,15 @@ def build_standards_lcmsrun_table(
     )
     logger.info(
         f"Loaded {len(input_df)} compounds from {project['standards_input_file']}"
+    )
+    # Per-row atlas tags (blank -> EMA-all) and chemical source
+    input_df["tags"] = (
+        input_df["tags"].map(normalize_input_tags) if "tags" in input_df.columns
+        else DEFAULT_ATLAS_TAG
+    )
+    input_df["chem_source"] = (
+        input_df["chem_source"].map(lambda v: str(v).strip()) if "chem_source" in input_df.columns
+        else ""
     )
 
     # Resolve exact masses and chemical identifiers
@@ -333,6 +375,8 @@ def build_standards_lcmsrun_table(
                 "filename":              _filename,
                 "file_type":             str(row.get("file_type", "")),
                 "annotation_notes":      str(row.get("annotation_notes", "")),
+                "tags":                  str(row.get("tags", DEFAULT_ATLAS_TAG)),
+                "chem_source":           str(row.get("chem_source", "")),
                 "collision_energy_label": ce_label,
             })
 

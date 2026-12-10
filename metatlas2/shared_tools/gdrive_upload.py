@@ -48,6 +48,12 @@ RCLONE_UPLOAD_EXCLUDES = [
     "**/.*/**",
 ]
 
+# Standards-annotation uploads keep yaml/ipynb files but never Jupyter checkpoints.
+STANDARDS_UPLOAD_EXCLUDES = [
+    ".ipynb_checkpoints/**",
+    "**/.ipynb_checkpoints/**",
+]
+
 def _rclone_config_file() -> str | None:
     """Return the path to the rclone config file, or None if not found."""
     try:
@@ -77,6 +83,7 @@ def _rclone_copy(
     source: Path, drive: str, dest_path: Path, overwrite: bool = False,
     *, apply_excludes: bool = True, required: bool = False,
     update: bool = False, ignore_existing: bool = False,
+    extra_excludes: list[str] | tuple[str, ...] = (),
 ) -> None:
     """
     Copy *source* (a directory or a single file) to *drive*:*dest_path*.
@@ -84,6 +91,8 @@ def _rclone_copy(
     Args:
         overwrite: Add ``--ignore-times`` so every file is re-transferred.
         apply_excludes: Apply :data:`RCLONE_UPLOAD_EXCLUDES`.
+        extra_excludes: Additional ``--exclude`` patterns, applied regardless
+            of *apply_excludes*.
         required: Raise (instead of warning) if the rclone binary is missing.
         update: Add ``--update`` (skip files that are newer on the remote).
         ignore_existing: Add ``--ignore-existing`` (never replace remote files).
@@ -103,6 +112,8 @@ def _rclone_copy(
     if apply_excludes:
         for pattern in RCLONE_UPLOAD_EXCLUDES:
             cmd.extend(["--exclude", pattern])
+    for pattern in extra_excludes:
+        cmd.extend(["--exclude", pattern])
     if overwrite:
         cmd.append("--ignore-times")
     if update:
@@ -237,6 +248,8 @@ def upload_standards_outputs(config: dict, annotation_dir: Path, sources: list[P
         source = Path(source).resolve()
         if not source.exists() or not source.is_relative_to(annotation_dir):
             raise ValueError(f"Upload source is missing or outside {annotation_dir}: {source}")
+        if ".ipynb_checkpoints" in source.relative_to(annotation_dir).parts:
+            continue
         resolved_sources.append(source)
     drive = _get_drive_name_for_id(root_id.strip())
     if drive is None:
@@ -248,7 +261,10 @@ def upload_standards_outputs(config: dict, annotation_dir: Path, sources: list[P
     for source in resolved_sources:
         relative = source.relative_to(annotation_dir)
         source_dest = dest / (relative if source.is_dir() else relative.parent)
-        _rclone_copy(source, drive, source_dest, overwrite=True, apply_excludes=False, required=True)
+        _rclone_copy(
+            source, drive, source_dest, overwrite=True, apply_excludes=False, required=True,
+            extra_excludes=STANDARDS_UPLOAD_EXCLUDES,
+        )
     url = _drive_path_to_url(drive, dest)
     if not url:
         raise RuntimeError(f"Uploaded outputs but could not find Drive folder {drive}:{dest}.")

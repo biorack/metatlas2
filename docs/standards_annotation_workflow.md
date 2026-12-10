@@ -94,6 +94,8 @@ column must exactly match (case-insensitive) the 13th underscore-separated filen
 | `group_name` | The sample name parsed from the HDF5 filename, matched case-insensitively. It is not a substring search - the group in the input CSV must match the filename field exactly. |
 | `rt_min`, `rt_max` | Optional: The expected extraction window in minutes. Blank or nonnumeric values default to 0 and 20 min, respectively. |
 | `annotation_notes` | Optional: Existing notes for this input row for reference, carried through to the GUI, summaries, and atlases. |
+| `tags` | Optional: Centralized-atlas tags for this row's compound, separated by `;` (e.g. `McGuiness;sorghum`). Every selected peak also gets `EMA-all`, so a blank cell gives just `EMA-all`. Peaks flagged **EMA-prod** in the GUI also get `EMA-prod`. |
+| `chem_source` | Optional: Where the reference standard was obtained (vendor, mix name, PI, or conventionally `individual standard`). Written to the `chem_source` column of the deposited atlas rows; blank if omitted. |
 
 ### Rules and checks for expanding the input CSV
 
@@ -127,7 +129,6 @@ PROJECT:
   standards_run_name: my_standards_run
   standards_input_file: /absolute/path/to/standards_input.csv
   owner: jgi # the raw_data subdirectory for locating .h5 files
-  chem_source: "Cambridge" # Vendor or mix name, or conventionally 'individual standard'
   include_polarities: [POS, NEG]
   include_adducts: ["[M+H]+", "[M+Na]+", "[M-H]-"] # use matchms-compatible adducts
 
@@ -145,9 +146,6 @@ EXTRACTION:
     min_distance: 5
     min_width: 0
     prominence_snr: 5.0
-
-TAGS:
-  atlas: [EMA, my_specific_tag] # tag that will be applied to all compounds in centralized atlas (editable before upload) 
 
 GDRIVE:
   root_folder_id: 0B-ZDcHbPi-aqZzE5V3hOZFc0dms # do not change
@@ -185,18 +183,13 @@ keys are case-insensitive but must use the canonical name that filenames are
 mapped to (e.g. `HILIC`, not `HILICZ`). Off NERSC, `tags` are rejected;
 use `uid`.
 
-`PROJECT.chem_source` is an optional string written to every deposited atlas
-row that records where the reference standard molecules were obtained. Typically, 
-this would be the vendor or PI. If omitted, it is blank. It is read from the config when the first deposit
-preview (dry run) for an alignment run is generated; later previews reuse that
-value. It can be modified manually in the atlas preview before uploading.
-
-`TAGS.atlas` is the list of tags written to every deposited atlas row. Note: 
-it is separate from the QC atlas selector `RT_ALIGNMENT.<chrom>.ATLAS.tags`.
-If `TAGS` is omitted, the default is `[EMA]`. Tags must be nonempty strings and
-**cannot** contain semicolons. The tags are captured from the config when the RT
-alignment run is created; changing them later requires a new alignment run. They
-can also be modified manually in the atlas preview before uploading.
+Atlas tags and `chem_source` are set per row in the input CSV (`tags` and
+`chem_source` columns), not in the config; a config that still has `TAGS` or
+`PROJECT.chem_source` is rejected. The deposited atlas `tags` of a selected peak
+are its input-CSV tags plus `EMA-all`, plus `EMA-prod` if it was flagged in the
+GUI. These are separate from the QC atlas selector
+`RT_ALIGNMENT.<chrom>.ATLAS.tags`. Both columns can still be edited manually in
+the atlas preview before uploading.
 
 The `GDRIVE.root_folder_id` parameter is pre-set to the ID of the shared
 `JGI_Metabolomics_Projects` folder. The summary, alignment, and deposit stages each 
@@ -338,7 +331,10 @@ status, dates, number of selected peaks, and output directory.
    select **No good peaks**; the latter excludes all peak selections for that
    group across adducts. A no-good decision is not exported as a peak. This stage
    is what determines the values (compound/chromatography/polarity/adduct(s)/peak(s))
-   that will be deposited to the centralized atlas.
+   that will be deposited to the centralized atlas. Every selected peak is tagged
+   `EMA-all` (plus the row's input-CSV `tags`). Tick the right-aligned
+   **EMA-prod** box of a selected peak to also tag it `EMA-prod`. The box is
+   enabled only while the peak is selected, and unselecting the peak clears it.
 3. If a suitable peak was missed, choose its **Adduct** and an EIC **RT peak**, then
    click **Add peak**. The manual peak uses that MS1 file, initial
    bounds of +/- 0.1 min (lower bound no less than zero), and the same
@@ -420,8 +416,14 @@ the whole project:
 
 * `annotation_run_<N>/rt_alignment_<M>/StandardsAnnotation_Summary_Aligned_<standards_run_name>.csv`
   has aligned peak/min/max columns, signed `RT diff` (aligned minus measured
-  peak), and the config's `TAGS.atlas`.
-* `model_figures/` contains per-chromatography model PDFs and
+  peak), and each peak's `chem_source` and final atlas `tags` (input-CSV tags +
+  `EMA-all`, + `EMA-prod` if flagged).
+* `model_figures/` contains per-chromatography model PDFs:
+  `RTAlignment-Summary__<run>__<chrom>.pdf` (the fitted model, residuals, and
+  compound table) and `RTAlignment-All__<run>__<chrom>.pdf`. The All PDF shows the
+  linear, polynomial and median-offset reverse models (measured QC RT vs atlas RT),
+  fitted on each QC file separately and on the min, median and max QC RT
+  composites. This matches the targeted workflow's RTAlignment-All figure.
   `alignment_config.json` is a snapshot of the loaded settings.
 * The project database records the run with each chromatography's model
   (type, coefficients/offset, R², RMSE, equation, QC atlas UID and selector,
@@ -459,12 +461,13 @@ below).
 `annotation_run_<N>/rt_alignment_<M>/deposit_<K>/` and, by default, uploads it
 to Drive for review (set `UPLOAD_ATLAS_AND_MSMS_DEPOSIT_PREVIEW_TO_GDRIVE = False` to skip). **Nothing is deposited**. All content comes from the project
 database (aligned peaks, structures, the annotation run's notes, input annotation
-notes, the alignment run's tags, and the selected peaks' MS2 scans). After a dry run,
+notes, tags and chem_source from the input CSV, the EMA-prod flags, and the selected
+peaks' MS2 scans). After a dry run,
 two output files will be available for review:
 
 * `Atlas_Deposit_<standards_run_name>.csv`: the centralized atlas columns
   (aligned RTs, theoretical m/z, 5 ppm m/z tolerance, tags, preparation dates,
-  combined analyst/input notes, `PROJECT.chem_source` from the config, and
+  combined analyst/input notes, each row's input-CSV `chem_source`, and
   formula derived from the structure) followed by `sa_entry_id` and
   `sa_peak_uid` (the sa_* columns can be ignored, they are used to updated
   the database after an upload in case a row(s) in the table(s) are manually

@@ -58,6 +58,14 @@ def mock_alignment_model(monkeypatch):
     monkeypatch.setattr(align, "make_rt_alignment_summary_plot", plot)
 
 
+def _rows(rows):
+    """(options, checked values, ema-prod components) of GUI peak rows."""
+    options = [row.children[0].options[0] for row in rows]
+    checked = [v for row in rows for v in row.children[0].value]
+    ema = {row.children[1].id["uid"]: row.children[1] for row in rows if len(row.children) > 1}
+    return options, checked, ema
+
+
 @pytest.fixture
 def project(tmp_path):
     path = str(tmp_path / "project.duckdb")
@@ -67,7 +75,7 @@ def project(tmp_path):
             "INSERT INTO sa_compounds VALUES ('c', 'A', 'key', '', '', '[M+H]+', 'POS', 100)"
         )
         conn.execute(
-            "INSERT INTO sa_extraction_targets VALUES ('t', 'c', 'file.h5', 'C18', 0, 10, 'CE', 'annotation')"
+            "INSERT INTO sa_extraction_targets (mz_rt_uid, compound_uid, filename, chromatography, rt_min, rt_max, collision_energy_label, annotation_notes) VALUES ('t', 'c', 'file.h5', 'C18', 0, 10, 'CE', 'annotation')"
         )
     peaks = [
         dict(peak_uid=uid, compound_uid="c", compound_name="A", inchi_key="key",
@@ -182,10 +190,10 @@ def test_no_good_choices_persist_and_summary_requires_every_group(project, tmp_p
             "INSERT INTO sa_compounds VALUES ('neg', 'A', 'key', '', '', '[M-H]-', 'NEG', 100)"
         )
         conn.execute(
-            "INSERT INTO sa_extraction_targets VALUES ('neg-target', 'neg', 'file.h5', 'C18', 0, 10, 'CE', '')"
+            "INSERT INTO sa_extraction_targets (mz_rt_uid, compound_uid, filename, chromatography, rt_min, rt_max, collision_energy_label, annotation_notes) VALUES ('neg-target', 'neg', 'file.h5', 'C18', 0, 10, 'CE', '')"
         )
         conn.execute(
-            "INSERT INTO sa_extraction_targets VALUES ('hilic-target', 'c', 'file.h5', 'HILIC', 0, 10, 'CE', '')"
+            "INSERT INTO sa_extraction_targets (mz_rt_uid, compound_uid, filename, chromatography, rt_min, rt_max, collision_energy_label, annotation_notes) VALUES ('hilic-target', 'c', 'file.h5', 'HILIC', 0, 10, 'CE', '')"
         )
     data = SimpleNamespace(config={"project": {"standards_run_name": "run", "owner": "jgi"}}, project_db_path=project)
     monkeypatch.setattr(db, "get_project_output_root", lambda _: tmp_path)
@@ -237,7 +245,7 @@ def test_gui_no_good_option_without_detected_peaks_and_resume(project, monkeypat
             "INSERT INTO sa_compounds VALUES ('neg', 'A', 'key', '', '', '[M-H]-', 'NEG', 100)"
         )
         conn.execute(
-            "INSERT INTO sa_extraction_targets VALUES ('neg-target', 'neg', 'file.h5', 'C18', 0, 10, 'CE', '')"
+            "INSERT INTO sa_extraction_targets (mz_rt_uid, compound_uid, filename, chromatography, rt_min, rt_max, collision_energy_label, annotation_notes) VALUES ('neg-target', 'neg', 'file.h5', 'C18', 0, 10, 'CE', '')"
         )
     db.replace_compound_selections(
         project, "A", ["c", "neg"], [("p1", "")], {}, ["C18"],
@@ -278,9 +286,15 @@ def test_gui_no_good_option_without_detected_peaks_and_resume(project, monkeypat
             callbacks.setdefault(func.__name__, func)
     session = {"compound_idx": 0, "checked_peaks": {"p1": True, "__no_good__:C18:NEG": True},
                "analyst_notes_by_chrom": {}}
-    options = callbacks["update_checklists"](session)
-    assert any(o["value"] == "__no_good__:C18:NEG" for o in options[4])
-    assert options[5] == ["__no_good__:C18:NEG"]
+    output = callbacks["update_checklists"](session)
+    neg_options, neg_checked, neg_ema = _rows(output[1])
+    assert any(o["value"] == "__no_good__:C18:NEG" for o in neg_options)
+    assert neg_checked == ["__no_good__:C18:NEG"]
+    assert "__no_good__:C18:NEG" not in neg_ema  # no EMA-prod toggle on "No good peaks"
+    pos_options, _, pos_ema = _rows(output[0])
+    assert pos_ema["p1"].options[0]["label"] == "EMA-prod"
+    # EMA-prod is on by default for a selected peak
+    assert not pos_ema["p1"].options[0]["disabled"] and pos_ema["p1"].value == ["p1"]
     session = callbacks["update_pos_checked"](["p1", "__no_good__:C18:POS"], session, 0)
     assert session["checked_peaks"]["__no_good__:C18:POS"]
     assert not session["checked_peaks"]["p1"]
@@ -289,7 +303,18 @@ def test_gui_no_good_option_without_detected_peaks_and_resume(project, monkeypat
     assert not session["checked_peaks"]["__no_good__:C18:POS"]
     callbacks["save_and_exit"](1, session)
     assert db.load_no_good_peaks(project, "A") == [("C18", "NEG")]
-    assert db.load_analyst_selections(project)["peak_uid"].tolist() == ["p1"]
+    selections = db.load_analyst_selections(project)
+    assert selections["peak_uid"].tolist() == ["p1"]
+    assert selections["ema_prod"].tolist() == [True]
+    # The analyst can turn EMA-prod off; that choice is saved and restored
+    ema_id = {"type": "sa-emaprod-cb", "slot": 0, "pol": "pos", "uid": "p1"}
+    session = callbacks["update_ema_prod"]([[]], [ema_id], session)
+    assert session["ema_prod"] == {"p1": False}
+    assert _rows(callbacks["update_checklists"](session)[0])[2]["p1"].value == []
+    callbacks["save_and_exit"](1, session)
+    assert db.load_analyst_selections(project)["ema_prod"].tolist() == [False]
+    session = callbacks["update_ema_prod"]([["p1"]], [ema_id], session)
+    assert session["ema_prod"] == {"p1": True}
 
 
 def test_setup_refuses_existing_project_without_modifying_it(tmp_path, monkeypatch):
@@ -343,7 +368,7 @@ def test_setup_creates_new_project_and_runs_extraction(tmp_path, monkeypatch):
 def test_detection_saves_matching_peak_and_ms2_once(project):
     with duckdb.connect(project) as conn:
         conn.execute(
-            "INSERT INTO sa_extraction_targets VALUES ('new-target', 'c', 'file.h5', 'C18', 0, 10, 'CE', '')"
+            "INSERT INTO sa_extraction_targets (mz_rt_uid, compound_uid, filename, chromatography, rt_min, rt_max, collision_energy_label, annotation_notes) VALUES ('new-target', 'c', 'file.h5', 'C18', 0, 10, 'CE', '')"
         )
     meta = {"mz_rt_uid": "new-target", "compound_uid": "c", "compound_name": "A",
             "adduct": "[M+H]+", "polarity": "POS", "chromatography": "C18",
@@ -396,7 +421,7 @@ def test_detection_selects_one_file_across_adducts_and_saves_both_ms2(project, t
                          [compound_uid, adduct])
             for i, filename in enumerate(filenames):
                 uid = f"{compound_uid}-{i}"
-                conn.execute("INSERT INTO sa_extraction_targets VALUES (?, ?, ?, 'C18', 0, 10, ?, '')",
+                conn.execute("INSERT INTO sa_extraction_targets (mz_rt_uid, compound_uid, filename, chromatography, rt_min, rt_max, collision_energy_label, annotation_notes) VALUES (?, ?, ?, 'C18', 0, 10, ?, '')",
                              [uid, compound_uid, filename, ("CE102040", "CE205060")[i]])
                 meta.append(dict(mz_rt_uid=uid, compound_uid=compound_uid, compound_name="B",
                                  filename=filename, adduct=adduct, polarity="POS", chromatography="C18",
@@ -451,11 +476,11 @@ def test_detection_selects_one_file_across_adducts_and_saves_both_ms2(project, t
     hilic_filename = filenames[0]
     with duckdb.connect(project) as conn:
         conn.execute(
-            "INSERT INTO sa_extraction_targets VALUES (?, 'b-h', ?, 'HILIC', 0, 10, 'CE102040', 'HILIC note')",
+            "INSERT INTO sa_extraction_targets (mz_rt_uid, compound_uid, filename, chromatography, rt_min, rt_max, collision_energy_label, annotation_notes) VALUES (?, 'b-h', ?, 'HILIC', 0, 10, 'CE102040', 'HILIC note')",
             [hilic_uid, hilic_filename],
         )
         conn.execute(
-            "INSERT INTO sa_extraction_targets VALUES ('b-h-hilic-ce2', 'b-h', ?, 'HILIC', 0, 10, 'CE205060', 'HILIC note')",
+            "INSERT INTO sa_extraction_targets (mz_rt_uid, compound_uid, filename, chromatography, rt_min, rt_max, collision_energy_label, annotation_notes) VALUES ('b-h-hilic-ce2', 'b-h', ?, 'HILIC', 0, 10, 'CE205060', 'HILIC note')",
             [filenames[1]],
         )
         conn.execute(
@@ -539,7 +564,7 @@ def test_detection_selects_one_file_across_adducts_and_saves_both_ms2(project, t
             fig = col.children.figure
             adduct = fig.layout.title.text.split(" peak")[0]
             assert fig.data[0].marker.color == colors_by_adduct[adduct]
-    checklist = callbacks["update_checklists"]({"compound_idx": 0})[0]
+    checklist = _rows(callbacks["update_checklists"]({"compound_idx": 0})[0])[0]
     assert not any(str(option["label"]).startswith("-- CE") for option in checklist)
     add_manual = next(value["callback"].__wrapped__ for key, value in app_holder[0].callback_map.items()
                       if "sa-manual-rt-0.value" in key and "callback" in value
@@ -570,7 +595,7 @@ def test_no_detected_peaks_uses_raw_max_and_persists_source(project):
     with duckdb.connect(project) as conn:
         for i, intensity in enumerate((5, 10)):
             uid, filename = f"flat-{i}", f"flat-{i}.h5"
-            conn.execute("INSERT INTO sa_extraction_targets VALUES (?, 'c', ?, 'C18', 0, 10, 'CE', '')",
+            conn.execute("INSERT INTO sa_extraction_targets (mz_rt_uid, compound_uid, filename, chromatography, rt_min, rt_max, collision_energy_label, annotation_notes) VALUES (?, 'c', ?, 'C18', 0, 10, 'CE', '')",
                          [uid, filename])
             conn.execute("INSERT INTO sa_ms1 VALUES (?, ?, 'key', '[M+H]+', [0,1,2,3,4], ?, [100,100,100,100,100], [true,true,true,true,true])",
                          [uid, filename, [intensity] * 5])
@@ -625,32 +650,42 @@ def test_alignment_does_not_create_missing_project(tmp_path, monkeypatch):
     assert not root.exists()
 
 
-def test_standards_config_loads_and_validates_deposit_tags(tmp_path):
+def test_standards_config_rejects_tags_and_chem_source(tmp_path):
     from metatlas2.shared_tools.load_tools import load_standards_config
 
     input_file = tmp_path / "input.csv"
     input_file.touch()
     config = tmp_path / "config.yaml"
     prefix = f"PROJECT:\n  standards_run_name: run\n  standards_input_file: {input_file}\n"
-    config.write_text(prefix + "TAGS:\n  atlas: [' EMA ', specific, specific]\n")
-    assert load_standards_config(str(config))["tags"]["atlas"] == ["EMA", "specific"]
-    config.write_text(prefix + "TAGS:\n  atlas: ['one;two']\n")
-    with pytest.raises(ValueError, match="semicolons"):
+    config.write_text(prefix)
+    assert "tags" not in load_standards_config(str(config))
+    config.write_text(prefix + "TAGS:\n  atlas: [EMA]\n")
+    with pytest.raises(ValueError, match="'tags' column"):
         load_standards_config(str(config))
-
-
-def test_standards_config_validates_chem_source(tmp_path):
-    from metatlas2.shared_tools.load_tools import load_standards_config
-
-    input_file = tmp_path / "input.csv"
-    input_file.touch()
-    config = tmp_path / "config.yaml"
-    prefix = f"PROJECT:\n  standards_run_name: run\n  standards_input_file: {input_file}\n"
     config.write_text(prefix + "  chem_source: 'Vendor 123'\n")
-    assert load_standards_config(str(config))["project"]["chem_source"] == "Vendor 123"
-    config.write_text(prefix + "  chem_source: 123\n")
-    with pytest.raises(ValueError, match="PROJECT.chem_source must be a string"):
+    with pytest.raises(ValueError, match="'chem_source' column"):
         load_standards_config(str(config))
+
+
+def test_input_tags_and_final_peak_tags():
+    from metatlas2.standards_annotation import standards_annotation_tools as sat
+
+    assert sat.normalize_input_tags("") == "EMA-all"
+    assert sat.normalize_input_tags(float("nan")) == "EMA-all"
+    assert sat.normalize_input_tags(" a ; b;a ;") == "a;b"
+    assert sat.final_peak_tags("EMA-all") == "EMA-all"
+    assert sat.final_peak_tags("McGuiness") == "McGuiness;EMA-all"
+    assert sat.final_peak_tags("McGuiness;EMA-all", True) == "McGuiness;EMA-all;EMA-prod"
+    assert sat.final_peak_tags("", True) == "EMA-all;EMA-prod"
+
+
+def test_ema_prod_round_trips_through_selections(project):
+    db.replace_compound_selections(project, "A", ["c"], [("p1", "n", True), ("p3", "n")], {}, ["C18"])
+    selections = db.load_analyst_selections(project).set_index("peak_uid")
+    assert selections["ema_prod"].to_dict() == {"p1": True, "p3": False}
+    loaded = db.load_selected_peaks_with_ms2(project).set_index("peak_uid")
+    assert loaded["ema_prod"].to_dict() == {"p1": True, "p3": False}
+    assert loaded["input_tags"].tolist() == ["EMA-all", "EMA-all"]
 
 
 @pytest.mark.parametrize("skip", [False, True])
@@ -685,8 +720,10 @@ def test_database_helpers_load_state(project):
 
 
 def test_annotation_runs_and_multiple_alignments_use_chosen_run(project, tmp_path, monkeypatch):
-    config = {"project": {"standards_run_name": "run", "owner": "jgi"}, "rt_alignment": {"C18": {}},
-              "tags": {"atlas": ["EMA", "test"]}}
+    config = {"project": {"standards_run_name": "run", "owner": "jgi"}, "rt_alignment": {"C18": {}}}
+    with duckdb.connect(project) as conn:
+        conn.execute("UPDATE sa_extraction_targets SET tags = 'test', chem_source = 'Vendor 1'")
+        conn.execute("UPDATE sa_run_selections SET ema_prod = TRUE WHERE peak_uid = 'p3'")
     monkeypatch.setattr(db, "get_project_output_root", lambda _: tmp_path)
     monkeypatch.setattr(summary, "make_standards_annotation_figures", lambda **_: None)
     data = SimpleNamespace(config=config, project_db_path=project)
@@ -699,7 +736,8 @@ def test_annotation_runs_and_multiple_alignments_use_chosen_run(project, tmp_pat
     assert db.get_annotation_run(project, 1)["output_dir"] == str(annotation_dir)
     table = pd.read_csv(annotation_dir / "StandardsAnnotation_Summary_run.csv")
     assert table.columns[:2].tolist() == ["Compound Label", "Compound Name"]
-    assert table.columns[-1] == "GUI Peak Num"
+    assert table.columns[-3:].tolist() == ["GUI Peak Num", "chem_source", "tags"]
+    assert table["tags"].tolist() == ["test;EMA-all", "test;EMA-all;EMA-prod"]
     assert table["GUI Peak Num"].tolist() == [1, 3]
     assert table["Compound Label"].tolist() == ["A (peak1)", "A (peak2)"]
     monkeypatch.setattr("metatlas2.shared_tools.load_tools.load_standards_config", lambda _: config)
@@ -710,7 +748,9 @@ def test_annotation_runs_and_multiple_alignments_use_chosen_run(project, tmp_pat
     assert (alignment_id, first_run) == (1, annotation_dir / "rt_alignment_1")
     csv = first_run / "StandardsAnnotation_Summary_Aligned_run.csv"
     first = pd.read_csv(csv)
-    assert first["tags"].tolist() == ["EMA;test", "EMA;test"]
+    assert first["tags"].tolist() == ["test;EMA-all", "test;EMA-all;EMA-prod"]
+    assert first["chem_source"].tolist() == ["Vendor 1", "Vendor 1"]
+    assert (first_run / "model_figures" / "RTAlignment-All__run__C18.pdf").read_bytes().startswith(b"%PDF")
     assert first["Peak #"].tolist() == [1, 2]
     assert first["Compound Label"].tolist() == ["A (peak1)", "A (peak2)"]
     original_csv = csv.read_bytes()
@@ -744,7 +784,7 @@ def test_annotation_runs_and_multiple_alignments_use_chosen_run(project, tmp_pat
     assert runs["alignment_run_id"].tolist() == [1, 2, 3]
     assert runs["annotation_run_id"].tolist() == [1, 1, 2]
     assert runs["n_aligned_peaks"].tolist() == [2, 2, 1]
-    assert runs["tags"].tolist() == ["EMA;test"] * 3
+    assert runs["tags"].tolist() == ["test;EMA-all;EMA-prod"] * 2 + ["test;EMA-all"]
     models = db.load_alignment_models(project, 2)
     assert json.loads(models.loc[0, "params"])["exclude_inchikeys"] == ["key"]
     aligned = db.load_aligned_peaks(project, 1)
@@ -1001,11 +1041,11 @@ def test_alignment_summary_preserves_rows_and_adds_aligned_rts(project, tmp_path
     with duckdb.connect(project) as conn:
         conn.execute("UPDATE sa_extraction_targets SET annotation_notes='C18 note' WHERE mz_rt_uid='t'")
         conn.execute(
-            "INSERT INTO sa_extraction_targets VALUES ('hilic', 'c', 'file.h5', 'HILIC', 0, 10, 'CE', 'HILIC note')"
+            "INSERT INTO sa_extraction_targets (mz_rt_uid, compound_uid, filename, chromatography, rt_min, rt_max, collision_energy_label, annotation_notes) VALUES ('hilic', 'c', 'file.h5', 'HILIC', 0, 10, 'CE', 'HILIC note')"
         )
         conn.execute("INSERT INTO sa_compounds VALUES ('neg', 'A', 'key', '', '', '[M-H]-', 'NEG', 100)")
         conn.execute(
-            "INSERT INTO sa_extraction_targets VALUES ('hilic-neg', 'neg', 'file.h5', 'HILIC', 0, 10, 'CE', 'HILIC note')"
+            "INSERT INTO sa_extraction_targets (mz_rt_uid, compound_uid, filename, chromatography, rt_min, rt_max, collision_energy_label, annotation_notes) VALUES ('hilic-neg', 'neg', 'file.h5', 'HILIC', 0, 10, 'CE', 'HILIC note')"
         )
     peak = db.load_peaks(project).iloc[0].to_dict()
     peak.update(peak_uid="hilic-peak", chromatography="HILIC", mz_rt_uid="hilic",
@@ -1046,7 +1086,6 @@ def test_alignment_summary_preserves_rows_and_adds_aligned_rts(project, tmp_path
     for name in ("RT peak", "RT min", "RT max"):
         columns.insert(columns.index(name) + 1, f"Aligned {name}")
     columns.insert(columns.index("Aligned RT peak") + 1, "RT diff")
-    columns.append("tags")
     assert aligned.columns.tolist() == columns
     pd.testing.assert_frame_equal(aligned[measured.columns], measured)
     offsets = aligned["Chromatography"].map({"C18": .5, "HILIC": -1.})
@@ -1059,7 +1098,8 @@ def test_alignment_summary_preserves_rows_and_adds_aligned_rts(project, tmp_path
     assert json.loads(hilic["CE205060 spectrum"]) == [[51.0], [101.0]]
     assert aligned.loc[aligned["Chromatography"] == "C18", "CE102040 spectrum"].isna().all()
     assert aligned.loc[aligned["Polarity"] == "NEG", "Aligned RT peak"].tolist() == [5.]
-    assert len(list((run / "model_figures").glob("*.pdf"))) == 2
+    assert len(list((run / "model_figures").glob("RTAlignment-Summary__*.pdf"))) == 2
+    assert len(list((run / "model_figures").glob("RTAlignment-All__*.pdf"))) == 2
 
 
 @pytest.mark.parametrize("source", ["median", "file"])
@@ -1101,7 +1141,7 @@ def test_reverse_model_from_real_qc_hdf5(pos_atlas, lcmsrun, tmp_path, monkeypat
 def test_reverse_model_respects_minimum_qc_observations(monkeypatch):
     def observation(rt):
         return dict(rt_peak=rt, intensity_peak=10, atlas_rt_peak=rt + .5,
-                    atlas_rt_min=0, atlas_rt_max=10, atlas_mz=100,
+                    atlas_rt_min=0, atlas_rt_max=10, atlas_mz=100, label=str(rt),
                     compound_name=str(rt), inchi_key=str(rt), adduct="H", compound_uid=str(rt))
 
     data = {"a": {"one": observation(1), "two": observation(1)},
@@ -1115,6 +1155,13 @@ def test_reverse_model_respects_minimum_qc_observations(monkeypatch):
                                          SimpleNamespace(compound_mzrts={}), config, "C18")
     assert set(model["modeling_df"]["mz_rt_uid"]) == {"a", "b"}
     assert model["offset"] == pytest.approx(.5)
+    # RTAlignment-All models: per QC file (all compounds) and composites (min_obs filtered)
+    all_models = model["all_models"]
+    assert sorted(all_models["per_file_models"]) == ["one", "two"]
+    assert len(all_models["per_file_modeling_data"]["one"]) == 3
+    assert len(all_models["composite_modeling_data"]["median"]) == 2
+    reverse = all_models["per_file_models"]["one"]["median_offset"]
+    assert reverse["offset"] == pytest.approx(.5)  # measured -> atlas direction
 
 
 @pytest.mark.parametrize("failure", ["no_config", "no_qc", "no_data", "no_model"])
@@ -1233,8 +1280,10 @@ def deposit_project(project, tmp_path, monkeypatch):
                 "INSERT INTO sa_peak_ms2 VALUES ('p1', ?, ?, ?, ?, ?, ?, ?)",
                 [1.0, 100 + i, 200 + i, 10 + i, json.dumps([50 + i]), json.dumps([300 + i]), filename],
             )
-    config = {"project": {"standards_run_name": "run", "owner": "jgi", "chem_source": "Vendor 123"},
-              "rt_alignment": {"C18": {}}}
+    config = {"project": {"standards_run_name": "run", "owner": "jgi"}, "rt_alignment": {"C18": {}}}
+    with duckdb.connect(project) as conn:
+        conn.execute("UPDATE sa_extraction_targets SET chem_source = 'Vendor 123'")
+        conn.execute("UPDATE sa_run_selections SET ema_prod = TRUE WHERE peak_uid = 'p3'")
     monkeypatch.setattr(db, "get_project_output_root", lambda _: tmp_path)
     monkeypatch.setattr(db, "get_project_db_path", lambda _: project)
     monkeypatch.setattr(summary, "make_standards_annotation_figures", lambda **_: None)
@@ -1321,7 +1370,7 @@ def test_deposit_dry_run_builds_previews_from_database(deposit_project, monkeypa
     assert atlas["rt_max"].astype(float).tolist() == pytest.approx(reviewed["Aligned RT max"].tolist())
     assert atlas["mz"].astype(float).tolist() == [100, 100]
     assert atlas["mz_tolerance"].astype(float).tolist() == [5, 5]
-    assert atlas["tags"].tolist() == ["EMA", "EMA"]
+    assert atlas["tags"].tolist() == ["EMA-all", "EMA-all;EMA-prod"]
     assert atlas["polarity"].tolist() == ["positive", "positive"]
     assert atlas["identification_notes"].tolist() == ["note; annotation", "note; annotation"]
     assert atlas["formula"].tolist() == ["C2H6O", "C2H6O"]
@@ -1543,7 +1592,8 @@ def _source_row(**overrides):
         peak_uid="p1", peak_label="A", compound_name="A", inchi_key="key", adduct="[M+H]+",
         polarity="POS", chromatography="HILIC", filename="/data/file.h5", mz_theoretical=100.,
         rt_peak_aligned=1., rt_min_aligned=.9, rt_max_aligned=1.1, smiles="", inchi="",
-        analyst_notes="", annotation_notes="", tags="EMA", ms2_scans=[],
+        analyst_notes="", annotation_notes="", input_tags="", chem_source="", ema_prod=False,
+        ms2_scans=[],
     )
     row.update(overrides)
     return row
@@ -1973,7 +2023,7 @@ def test_gui_starting_compound_fresh_paused_and_revisited(tmp_path, monkeypatch)
     with duckdb.connect(path) as conn:
         for name in ["D", "B", "A", "C"]:  # database order deliberately differs from GUI order
             conn.execute(f"INSERT INTO sa_compounds VALUES ('c{name}', '{name}', 'key{name}', '', '', '[M+H]+', 'POS', 100)")
-            conn.execute(f"INSERT INTO sa_extraction_targets VALUES ('t{name}', 'c{name}', 'file.h5', 'C18', 0, 10, 'CE', 'annotation')")
+            conn.execute(f"INSERT INTO sa_extraction_targets (mz_rt_uid, compound_uid, filename, chromatography, rt_min, rt_max, collision_energy_label, annotation_notes) VALUES ('t{name}', 'c{name}', 'file.h5', 'C18', 0, 10, 'CE', 'annotation')")
     db.save_peaks_to_db(path, [
         dict(peak_uid=f"p{name}", compound_uid=f"c{name}", compound_name=name, inchi_key=f"key{name}",
              adduct="[M+H]+", polarity="POS", chromatography="C18", filename="file.h5",
@@ -2013,7 +2063,7 @@ def test_gui_next_wraps_from_last_compound_to_first(tmp_path, monkeypatch):
     with duckdb.connect(path) as conn:
         for name in names:
             conn.execute(f"INSERT INTO sa_compounds VALUES ('c{name}', '{name}', 'key{name}', '', '', '[M+H]+', 'POS', 100)")
-            conn.execute(f"INSERT INTO sa_extraction_targets VALUES ('t{name}', 'c{name}', 'file.h5', 'C18', 0, 10, 'CE', 'annotation')")
+            conn.execute(f"INSERT INTO sa_extraction_targets (mz_rt_uid, compound_uid, filename, chromatography, rt_min, rt_max, collision_energy_label, annotation_notes) VALUES ('t{name}', 'c{name}', 'file.h5', 'C18', 0, 10, 'CE', 'annotation')")
     _, app = _starting_compound(path, monkeypatch, names, return_app=True)
     callbacks = {v["callback"].__wrapped__.__name__: v["callback"].__wrapped__
                  for v in app.callback_map.values() if "callback" in v}
@@ -2038,9 +2088,10 @@ def test_gui_edits_new_draft_and_views_frozen_run_read_only(project, monkeypatch
     restored = app.layout.children[0].data
     assert {k for k, v in restored["checked_peaks"].items() if v} == {"p1", "p3"}
     assert restored["analyst_notes_by_chrom"] == {"C18": "note"}
-    options = callbacks["update_checklists"](restored)
-    assert options[1] == ["p1", "p3"]
-    assert all(option.get("disabled") for option in options[0])
+    options, checked, ema = _rows(callbacks["update_checklists"](restored)[0])
+    assert checked == ["p1", "p3"]
+    assert all(option.get("disabled") for option in options)
+    assert all(component.options[0]["disabled"] for component in ema.values())
     _, message = callbacks["save_and_exit"](1, {**restored, "checked_peaks": {"p2": True}})
     assert "read-only" in message
     with pytest.raises(gui.dash.exceptions.PreventUpdate):

@@ -398,6 +398,70 @@ def extract_qc_ms1(
 
 # Reverse RT model building
 
+def build_all_reverse_models(
+    per_file_data: dict[str, dict[str, dict]],
+    composite_data: dict[str, dict[str, dict]],
+    min_comps: int,
+    poly_degree: int,
+) -> dict[str, dict]:
+    """Fit reverse (measured -> atlas RT) models per QC file and for min/median/max.
+
+    Mirrors the targeted RT alignment (``rat.build_rt_alignment_model``) for
+    the RTAlignment-All figure: each QC file, and each composite, gets a
+    linear, polynomial and median-offset model, or ``None`` when fewer than
+    *min_comps* compounds are available.
+
+    Args:
+        per_file_data:  Output of ``rat._extract_per_file_peak_rts``.
+        composite_data: *per_file_data* filtered by
+                        ``min_observations_per_compound`` (for composites).
+        min_comps:      Minimum number of compounds to fit a model.
+        poly_degree:    Polynomial degree from the chromatography config.
+
+    Returns:
+        Dict with ``per_file_models``, ``per_file_modeling_data``,
+        ``composite_models`` and ``composite_modeling_data``.
+    """
+    def _fit(df: pd.DataFrame) -> dict | None:
+        if df.empty or len(df) < min_comps:
+            return None
+        return rat._build_models_for_df(df, min_comps, reverse=True, poly_degree=poly_degree)
+
+    filenames = sorted({fn for files in per_file_data.values() for fn in files})
+    per_file_dfs = {fn: rat._per_file_peak_rts_to_modeling_df(per_file_data, fn) for fn in filenames}
+    composite_dfs = {mode: rat._composite_peak_rts(composite_data, mode) for mode in ("min", "median", "max")}
+    return {
+        "per_file_models": {fn: _fit(df) for fn, df in per_file_dfs.items()},
+        "per_file_modeling_data": per_file_dfs,
+        "composite_models": {mode: _fit(df) for mode, df in composite_dfs.items()},
+        "composite_modeling_data": composite_dfs,
+    }
+
+
+def make_rt_alignment_all_plot(
+    model: dict, output_dir: Path, run_name: str, model_type: str, rt_peak_source: str,
+    poly_degree: int,
+) -> Path:
+    """Write ``RTAlignment-All__{run_name}.pdf`` (per-QC-file and composite reverse models)."""
+    all_models = model.get("all_models") or {}
+    pdf_path = Path(output_dir) / f"RTAlignment-All__{run_name}.pdf"
+    rat.plot_rt_alignment_all(
+        per_file_models=all_models.get("per_file_models", {}),
+        composite_models=all_models.get("composite_models", {}),
+        per_file_dfs=all_models.get("per_file_modeling_data", {}),
+        composite_dfs=all_models.get("composite_modeling_data", {}),
+        pdf_path=pdf_path,
+        title=(
+            f"All Reverse RT Alignment Modes — {run_name} "
+            f"(Current: {model_type} fit to {rt_peak_source})"
+        ),
+        reverse=True,
+        poly_degree=poly_degree,
+        raise_on_error=True,
+    )
+    return pdf_path
+
+
 def build_reverse_rt_model(
     qc_ms1_df: pd.DataFrame,
     qc_atlas: Any,
@@ -446,12 +510,14 @@ def build_reverse_rt_model(
         )
         return None
 
+    composite_data = {
+        uid: files for uid, files in per_file_data.items() if len(files) >= min_obs
+    }
+    all_models = build_all_reverse_models(per_file_data, composite_data, min_comps, poly_degree)
+
     _COMPOSITE_KEYS = frozenset({"min", "median", "max"})
     if rt_peak_source in _COMPOSITE_KEYS:
-        per_file_data = {
-            uid: files for uid, files in per_file_data.items() if len(files) >= min_obs
-        }
-        modeling_df = rat._composite_peak_rts(per_file_data, rt_peak_source)
+        modeling_df = rat._composite_peak_rts(composite_data, rt_peak_source)
     else:
         modeling_df = rat._per_file_peak_rts_to_modeling_df(per_file_data, rt_peak_source)
 
@@ -487,6 +553,7 @@ def build_reverse_rt_model(
     modeling_df["residual"] = y - y_pred
     modeling_df["abs_residual"] = np.abs(modeling_df["residual"])
     model["modeling_df"] = modeling_df
+    model["all_models"] = all_models
 
     logger.info(
         f"Reverse RT model built for chrom={chrom}: type={model_type}, "
@@ -673,12 +740,16 @@ def make_rt_alignment_summary_plot(
     return str(pdf_path)
 
 
-def _append_tags_column(csv_path: Path, tags: str) -> None:
-    """Add 'tags' as the final column of an existing CSV (values left untouched)."""
-    df = pd.read_csv(csv_path, dtype=str, keep_default_na=False)
-    df = df.drop(columns="tags", errors="ignore")
-    df["tags"] = tags
-    df.to_csv(csv_path, index=False)
+def _run_tags(aligned_df: pd.DataFrame) -> str:
+    """Return the ``;``-joined union of the final atlas tags of all aligned peaks."""
+    from metatlas2.standards_annotation.standards_annotation_tools import split_tags, final_peak_tags
+    tags: list[str] = []
+    for input_tags, flag in zip(aligned_df["input_tags"], aligned_df["ema_prod"]):
+        flag = bool(flag) if not pd.isna(flag) else False
+        for tag in split_tags(final_peak_tags(input_tags, flag)):
+            if tag not in tags:
+                tags.append(tag)
+    return ";".join(tags)
 
 
 def _align_chromatography(
@@ -778,8 +849,8 @@ def run_reverse_rt_alignment(
       2. For each chromatography: build its QC-based reverse RT model and
          apply it to that chromatography's selected peaks.
       3. Stage and publish ``annotation_run_<N>/rt_alignment_<M>/`` (model
-         plots, config snapshot, and the aligned summary CSV with a final
-         ``tags`` column).
+         plots, config snapshot, and the aligned summary CSV ending with each
+         peak's ``chem_source`` and final atlas ``tags``).
       4. Record alignment run M with its models, QC points and aligned peaks.
 
     Args:
@@ -800,9 +871,6 @@ def run_reverse_rt_alignment(
     config = load_standards_config(str(Path(config_path).resolve()))
     run_name = config["project"]["standards_run_name"]
     polarities = list(config["project"].get("include_polarities") or []) or None
-    tags_value = ";".join(config.get("tags", {"atlas": ["EMA"]})["atlas"])
-    if tags_value == "EMA":
-        logger.warning("Tag is set to default ('EMA') only. Do you need to create any more specific tag?")
 
     # --- Validate the annotation run and load its selections ---
     run = sadb.get_annotation_run(db_path, annotation_run_id)
@@ -824,7 +892,7 @@ def run_reverse_rt_alignment(
         )
     logger.info(
         f"Reverse RT alignment starting for run_name={run_name}, "
-        f"annotation run={annotation_run_id}, tags={tags_value}"
+        f"annotation run={annotation_run_id}"
     )
     sadb.validate_annotation_choices(db_path, annotation_run_id=annotation_run_id)
     raw_selections = sadb.load_selected_peaks_with_ms2(db_path, annotation_run_id=annotation_run_id)
@@ -879,11 +947,19 @@ def run_reverse_rt_alignment(
             plot = Path(make_rt_alignment_summary_plot(modeling_df, model, figures, f"{run_name}__{chrom}"))
             if not plot.is_file():
                 raise RuntimeError(f"RT alignment figure was not created: {plot}")
+            chrom_cfg = _get_chrom_rt_cfg(config, chrom) or {}
+            all_plot = make_rt_alignment_all_plot(
+                model, figures, f"{run_name}__{chrom}",
+                model_type=chrom_cfg.get("model_type", "polynomial"),
+                rt_peak_source=str(chrom_cfg.get("rt_peak_source", "median")),
+                poly_degree=int(chrom_cfg.get("poly_degree", 2)),
+            )
+            if not all_plot.is_file():
+                raise RuntimeError(f"RTAlignment-All figure was not created: {all_plot}")
         make_standards_annotation_table(aligned_df, staging, run_name, aligned=True)
         staged_summary = staging / summary_name
         if not staged_summary.is_file():
             raise RuntimeError(f"Aligned annotation summary was not created: {staged_summary}")
-        _append_tags_column(staged_summary, tags_value)
         (staging / "alignment_config.json").write_text(config_json, encoding="utf-8")
         os.replace(staging, alignment_dir)
     except Exception:
@@ -896,7 +972,7 @@ def run_reverse_rt_alignment(
             annotation_run_id=annotation_run_id,
             output_dir=alignment_dir,
             skip_alignment=skip_rt_alignment,
-            tags=tags_value,
+            tags=_run_tags(aligned_df),
             config_snapshot=config_json,
             models=model_records,
             qc_points={chrom: modeling_df for chrom, modeling_df, _ in model_plots},

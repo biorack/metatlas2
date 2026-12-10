@@ -29,13 +29,14 @@ def test_standards_upload_preserves_hierarchy(annotation, monkeypatch):
     monkeypatch.setattr(drive, "_drive_path_to_url", folder_url)
 
     dest = Path("Reference_Standards_Annotation/run") / directory.name
+    X = drive.STANDARDS_UPLOAD_EXCLUDES
     for sources in ([directory], [alignment], [alignment / "atlas.csv", alignment / "refs.tab"]):
         assert drive.upload_standards_outputs(config, directory, sources) == folder_url.return_value
     assert copy.call_args_list == [
-        call(directory, "jgi", dest, overwrite=True, apply_excludes=False, required=True),
-        call(alignment, "jgi", dest / alignment.name, overwrite=True, apply_excludes=False, required=True),
-        call(alignment / "atlas.csv", "jgi", dest / alignment.name, overwrite=True, apply_excludes=False, required=True),
-        call(alignment / "refs.tab", "jgi", dest / alignment.name, overwrite=True, apply_excludes=False, required=True),
+        call(directory, "jgi", dest, overwrite=True, apply_excludes=False, required=True, extra_excludes=X),
+        call(alignment, "jgi", dest / alignment.name, overwrite=True, apply_excludes=False, required=True, extra_excludes=X),
+        call(alignment / "atlas.csv", "jgi", dest / alignment.name, overwrite=True, apply_excludes=False, required=True, extra_excludes=X),
+        call(alignment / "refs.tab", "jgi", dest / alignment.name, overwrite=True, apply_excludes=False, required=True, extra_excludes=X),
     ]
     folder_url.assert_called_with("jgi", dest)
 
@@ -63,3 +64,19 @@ def test_standards_upload_requires_resolvable_link(annotation, monkeypatch):
     monkeypatch.setattr(drive, "_drive_path_to_url", lambda *_: None)
     with pytest.raises(RuntimeError, match="could not find Drive folder"):
         drive.upload_standards_outputs(config, directory, [directory])
+
+
+def test_standards_upload_skips_checkpoints(annotation, monkeypatch):
+    directory, alignment = annotation
+    checkpoint = alignment / ".ipynb_checkpoints"
+    checkpoint.mkdir()
+    (checkpoint / "atlas-checkpoint.csv").write_text("x")
+    config = {"project": {"standards_run_name": "run"}, "gdrive": {"root_folder_id": "root"}}
+    monkeypatch.setattr(drive, "_get_drive_name_for_id", lambda _: "jgi")
+    monkeypatch.setattr(drive, "_has_drive_access", lambda _: (True, None))
+    copy = Mock()
+    monkeypatch.setattr(drive, "_rclone_copy", copy)
+    monkeypatch.setattr(drive, "_drive_path_to_url", lambda *_: "url")
+    drive.upload_standards_outputs(config, directory, [alignment / "atlas.csv", checkpoint / "atlas-checkpoint.csv"])
+    assert [c.args[0] for c in copy.call_args_list] == [alignment / "atlas.csv"]
+    assert ".ipynb_checkpoints/**" in copy.call_args.kwargs["extra_excludes"]
