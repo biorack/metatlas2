@@ -170,7 +170,7 @@ def test_summary_detects_isomers_using_unselected_database_target(tmp_path, monk
         ]:
             conn.execute("INSERT INTO sa_compounds VALUES (?, ?, ?, '', '', ?, 'POS', ?)",
                          [uid, name, key, adduct, mz])
-            conn.execute("INSERT INTO sa_extraction_targets VALUES (?, ?, 'file.h5', 'C18', 0, 10, '', '')",
+            conn.execute("INSERT INTO sa_extraction_targets (mz_rt_uid, compound_uid, filename, chromatography, rt_min, rt_max, collision_energy_label, annotation_notes) VALUES (?, ?, 'file.h5', 'C18', 0, 10, '', '')",
                          ["target-" + uid, uid])
     peaks = [
         dict(peak_uid=uid, compound_uid=uid, compound_name=name, inchi_key=key,
