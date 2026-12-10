@@ -26,7 +26,7 @@ from tqdm.auto import tqdm
 import metatlas2.shared_tools.logging_config as lcf
 import metatlas2.standards_annotation.standards_annotation_db as sadb
 import metatlas2.shared_tools.file_and_project_format as fpf
-from metatlas2.standards_annotation.standards_annotation_tools import STANDARD_CE_LABELS
+from metatlas2.standards_annotation.standards_annotation_tools import STANDARD_CE_LABELS, final_peak_tags
 from metatlas2.standards_annotation.standards_annotation_review import (
     annotation_run_dir, fix_peak_labels, validate_selected_peaks,
 )
@@ -274,8 +274,9 @@ def _sa_figure_worker(kwargs: dict) -> str:
     ``peak_intensity``, ``mz_observed``, ``mz_theoretical``,
     ``analyst_notes``, ``filename``, and a list of ``ms2_scans``.
 
-    Filenames are not shown in the table (too long); instead a
-    ``Run<n> = <full filename>`` legend is rendered below the table.
+    Filenames are not shown in the table (too long); instead
+    ``Run<n> = <full filename>`` legends for the MS1 and MS2 source files are
+    rendered below the table.
     """
     compound_name = kwargs["compound_name"]
     inchi_key = kwargs.get("inchi_key", "")
@@ -314,6 +315,7 @@ def _sa_figure_worker(kwargs: dict) -> str:
                     "scan_rt": safe_float(scan["scan_rt"]),
                     "precursor_mz": safe_float(scan["precursor_mz"]),
                     "ce": fpf.extract_collision_energy_label(scan["filename"]),
+                    "filename": str(scan["filename"]),
                     "frag_mzs": frag_mzs,
                     "frag_ints": frag_ints,
                     "has_ms2": bool(frag_mzs and frag_ints),
@@ -325,19 +327,30 @@ def _sa_figure_worker(kwargs: dict) -> str:
     n_table_data_rows = max(1, len(selections_df))
     table_height_in = 0.45 + n_table_data_rows * 0.38
 
-    run_map_lines: list[str] = []
+    # Source files: MS1 (peak) files, then the files the shown MS2 scans came from
+    ms1_lines: list[str] = []
     if not selections_df.empty:
-        seen_pairs: set = set()
+        seen_ms1: set = set()
         for _, sel in selections_df.iterrows():
             fn = str(sel.get("filename", ""))
-            if not fn:
+            if not fn or fn in seen_ms1:
                 continue
-            run_num = _parse_run_number(fn)
-            pair = (run_num, fn)
-            if pair in seen_pairs:
-                continue
-            seen_pairs.add(pair)
-            run_map_lines.append(f"Run{run_num} = {fn}")
+            seen_ms1.add(fn)
+            ms1_lines.append(f"  Run{_parse_run_number(fn)} = {fn}")
+    ms2_lines: list[str] = []
+    seen_ms2: set = set()
+    for panel in ms2_panels:
+        fn = panel["filename"]
+        if not fn or fn in seen_ms2:
+            continue
+        seen_ms2.add(fn)
+        ce_part = f" ({panel['ce']})" if panel["ce"] else ""
+        ms2_lines.append(f"  Run{_parse_run_number(fn)}{ce_part} = {fn}")
+    run_map_lines: list[str] = []
+    if ms1_lines:
+        run_map_lines += ["MS1 data:", *ms1_lines]
+    if ms2_lines:
+        run_map_lines += ["MS2 data:", *ms2_lines]
 
     run_map_h_in = 0.25 * len(run_map_lines) + 0.15 if run_map_lines else 0.0
     ms2_row_h = 3.0   # per MS2 row
@@ -438,7 +451,7 @@ def _sa_figure_worker(kwargs: dict) -> str:
             mz_theo = safe_float(sel_row.get("mz_theoretical"))
             if safe_isnan(mz_obs) or safe_isnan(mz_theo) or mz_theo == 0:
                 return "N/A"
-            return f"{abs(mz_obs - mz_theo) / mz_theo * 1e6:.1f}"
+            return f"{abs(mz_obs - mz_theo) / mz_theo * 1e6:.3f}"
 
         # ── FIX 2 (changed): Filename column removed; Run # links to the
         #    run-map text below the table.
@@ -687,6 +700,8 @@ def make_standards_annotation_table(
     ``selections_df`` must have columns from ``load_selected_peaks_with_ms2()``.
     When ``aligned`` is true, include the aligned RT values and signed peak shift.
     ``rt_delta`` is computed as ``rt_peak_aligned - rt_peak`` if not already present.
+    The last two columns are the input row's ``chem_source`` and the peak's
+    final atlas ``tags``.
     """
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -702,10 +717,20 @@ def make_standards_annotation_table(
         mz_theo = safe_float(row.get("mz_theoretical"))
         if safe_isnan(mz_obs) or safe_isnan(mz_theo) or mz_theo == 0:
             return float("nan")
-        return abs(mz_obs - mz_theo) / mz_theo * 1e6
+        return round(abs(mz_obs - mz_theo) / mz_theo * 1e6, 3)
 
     df = selections_df.copy()
     df["mz_ppm_error"] = df.apply(_ppm, axis=1)
+    # Final atlas tags: input-CSV tags + EMA-all (+ EMA-prod when flagged in the GUI)
+    df["tags"] = [
+        final_peak_tags(tags, bool(flag) if not pd.isna(flag) else False)
+        for tags, flag in zip(
+            df.get("input_tags", pd.Series("", index=df.index)),
+            df.get("ema_prod", pd.Series(False, index=df.index)),
+        )
+    ]
+    if "chem_source" not in df.columns:
+        df["chem_source"] = ""
 
     # Derive rt_delta (signed shift) when aligned and not supplied by the input
     if aligned and "rt_delta" not in df.columns:
@@ -759,7 +784,7 @@ def make_standards_annotation_table(
         "mz_theoretical", "mz_observed", "mz_ppm_error",
         "rt_peak", "rt_min", "rt_max", "peak_intensity", "analyst_notes", "annotation_notes",
         *ms2_cols,
-        "auto_peak_num",
+        "auto_peak_num", "chem_source", "tags",
     ]
     display_names = [
         "Compound Label", "Compound Name", "Peak #", "InChIKey", "Adduct", "Polarity",
@@ -767,7 +792,7 @@ def make_standards_annotation_table(
         "Theoretical m/z", "Observed m/z", "m/z ppm error",
         "RT peak", "RT min", "RT max", "Peak Intensity", "Analyst Notes", "Annotation Notes",
         *ms2_cols,
-        "GUI Peak Num",
+        "GUI Peak Num", "chem_source", "tags",
     ]
 
     if aligned:

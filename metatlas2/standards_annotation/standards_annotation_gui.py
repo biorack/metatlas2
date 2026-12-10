@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import dash
-from dash import ctx, dcc, html, Input, Output, State
+from dash import ALL, ctx, dcc, html, Input, Output, State
 import dash_bootstrap_components as dbc
 
 import metatlas2.shared_tools.file_and_project_format as fpf
@@ -33,6 +33,17 @@ def _resolve_polarity_choices(previous: set[str], checked: set[str], no_good: st
     if added - {no_good}:
         return checked - {no_good}
     return checked
+
+
+def _flatten_checked(values) -> list[str]:
+    """Flatten per-row checklist values (``[[uid], [], ...]``) into one list."""
+    flat: list[str] = []
+    for value in values or []:
+        if isinstance(value, (list, tuple)):
+            flat.extend(str(v) for v in value)
+        elif value is not None:
+            flat.append(str(value))
+    return flat
 
 
 def _adduct_color_from_list(adduct: str, adduct_list: list[str]) -> str:
@@ -308,8 +319,10 @@ def build_standards_annotation_gui(
 
     # ── Helper functions ──────────────────────────────────────────────────────
 
+    _NO_GOOD_PREFIX = "__no_good__:"
+
     def _no_good_key(chrom: str, polarity: str) -> str:
-        return f"__no_good__:{chrom}:{polarity}"
+        return f"{_NO_GOOD_PREFIX}{chrom}:{polarity}"
 
     def _get_compound_name(idx: int) -> str:
         if 0 <= idx < len(compound_names):
@@ -386,7 +399,8 @@ def build_standards_annotation_gui(
             filename = str(peak_row.get("filename", ""))
             ce = str(peak_row.get("collision_energy_label") or "no CE")
             run_label = _run_number_from_filename(filename)
-            run_str = f"; Run{run_label} ({ce})" if run_label else f"; {ce}"
+            #run_str = f"; Run{run_label} ({ce})" if run_label else f"; {ce}"
+            run_str = f"; Run{run_label}" if run_label else ""
             has_ms2 = peak_uid in peak_ms2_by_uid
             prefix = "* " if has_ms2 else ""
             manual_str = " [manual]" if is_manual else ""
@@ -1032,6 +1046,7 @@ def build_standards_annotation_gui(
         checked_peak_uids: list[str],
         analyst_notes_by_chrom: dict[str, str],
         resume_compound: str | None = None,
+        ema_prod_uids: set[str] | None = None,
     ) -> None:
         if read_only:
             return
@@ -1056,7 +1071,7 @@ def build_standards_annotation_gui(
             row = row_match.iloc[0]
             chrom = str(row.get("chromatography", ""))
             notes = analyst_notes_by_chrom.get(chrom, "")
-            selections.append((peak_uid, notes))
+            selections.append((peak_uid, notes, peak_uid in (ema_prod_uids or set())))
         try:
             sadb.replace_compound_selections(
                 db_path, compound_name, compound_uids, selections,
@@ -1073,23 +1088,25 @@ def build_standards_annotation_gui(
 
     def _load_session_for_compound(compound_name: str) -> dict:
         checked_peaks: dict[str, bool] = {}
+        ema_prod: dict[str, bool] = {}
         for chrom, polarity in sadb.load_no_good_peaks(db_path, compound_name, annotation_run_id=run_id):
             checked_peaks[_no_good_key(chrom, polarity)] = True
         notes_by_chrom = sadb.load_compound_notes(db_path, compound_name, annotation_run_id=run_id)
+        restored = {"checked_peaks": checked_peaks, "ema_prod": ema_prod,
+                    "analyst_notes_by_chrom": notes_by_chrom}
         sel_df = sadb.load_analyst_selections(db_path, annotation_run_id=run_id)
         if sel_df.empty:
-            return {"checked_peaks": checked_peaks, "analyst_notes_by_chrom": notes_by_chrom}
+            return restored
         cmp_sel = sel_df[sel_df["compound_name"] == compound_name]
-        if cmp_sel.empty:
-            return {"checked_peaks": checked_peaks, "analyst_notes_by_chrom": notes_by_chrom}
         for _, row in cmp_sel.iterrows():
             peak_uid = str(row["peak_uid"])
             chrom = str(row.get("chromatography", ""))
             note = str(row.get("analyst_notes", "") or "")
             checked_peaks[peak_uid] = True
+            ema_prod[peak_uid] = bool(row.get("ema_prod", False))
             if chrom and note:
                 notes_by_chrom[chrom] = note
-        return {"checked_peaks": checked_peaks, "analyst_notes_by_chrom": notes_by_chrom}
+        return restored
 
     # ── Find free port ────────────────────────────────────────────────────────
     def _find_free_port(start: int, max_tries: int = 20) -> int:
@@ -1156,14 +1173,9 @@ def build_standards_annotation_gui(
                 )
             )
 
-        def _peak_checklist(component_id: str) -> dcc.Checklist:
-            return dcc.Checklist(
-                id=component_id,
-                options=[], value=[],
-                className="sa-peak-options",
-                labelClassName="sa-peak-option",
-                inputClassName="sa-peak-input",
-            )
+        def _peak_rows(component_id: str) -> html.Div:
+            # Filled by update_checklists with one row per peak (see _build_peak_rows)
+            return html.Div(id=component_id, className="sa-peak-options")
 
         return html.Div(
             id=f"sa-chrom-panel-{slot}",
@@ -1179,18 +1191,13 @@ def build_standards_annotation_gui(
                         dbc.Row([
                             dbc.Col([
                                 html.Div("Positive", className="sa-pol-label"),
-                                _peak_checklist(f"sa-peak-checklist-pos-{slot}"),
+                                _peak_rows(f"sa-peak-rows-pos-{slot}"),
                             ], width=6),
                             dbc.Col([
                                 html.Div("Negative", className="sa-pol-label"),
-                                _peak_checklist(f"sa-peak-checklist-neg-{slot}"),
+                                _peak_rows(f"sa-peak-rows-neg-{slot}"),
                             ], width=6),
                         ], className="g-2"),
-                        dcc.Checklist(
-                            id=f"sa-peak-checklist-{slot}",
-                            options=[], value=[],
-                            style={"display": "none"},
-                        ),
                     ],
                 ),
                 dbc.Row([
@@ -1341,6 +1348,7 @@ def build_standards_annotation_gui(
             dcc.Store(id="sa-session-store", storage_type="memory", data={
                 "compound_idx": starting_idx,
                 "checked_peaks": _starting_restored["checked_peaks"],
+                "ema_prod": _starting_restored["ema_prod"],
                 "analyst_notes_by_chrom": _starting_restored["analyst_notes_by_chrom"],
             }),
             dcc.Store(id="sa-render-store", storage_type="memory", data={
@@ -1538,15 +1546,41 @@ def build_standards_annotation_gui(
         return result
 
     # Callback 2: update_checklists — triggered by sa-session-store
+    def _build_peak_rows(
+        slot: int, pol: str, options: list[dict], checked: list[str], ema_prod: dict,
+    ) -> list[html.Div]:
+        """One row per option: the peak checkbox, plus a right-aligned EMA-prod
+        toggle for real peaks. The toggle is enabled only while the peak is
+        checked, and is on by default (a checked peak with no recorded choice)."""
+        rows = []
+        for option in options:
+            value = str(option["value"])
+            is_checked = value in checked
+            children = [dcc.Checklist(
+                id={"type": "sa-peak-cb", "slot": slot, "pol": pol, "uid": value},
+                options=[option], value=[value] if is_checked else [],
+                className="sa-peak-main",
+                labelClassName="sa-peak-option",
+                inputClassName="sa-peak-input",
+            )]
+            if not value.startswith(_NO_GOOD_PREFIX):
+                children.append(dcc.Checklist(
+                    id={"type": "sa-emaprod-cb", "slot": slot, "pol": pol, "uid": value},
+                    options=[{"label": sat.EMA_PROD_TAG, "value": value,
+                              "disabled": read_only or not is_checked}],
+                    value=[value] if is_checked and ema_prod.get(value, True) else [],
+                    className="sa-emaprod",
+                    labelClassName="sa-peak-option sa-emaprod-option",
+                    inputClassName="sa-peak-input",
+                ))
+            rows.append(html.Div(children, className="sa-peak-row"))
+        return rows
+
     _checklist_outputs = []
     for slot in range(MAX_CHROMS):
         _checklist_outputs += [
-            Output(f"sa-peak-checklist-{slot}", "options"),
-            Output(f"sa-peak-checklist-{slot}", "value"),
-            Output(f"sa-peak-checklist-pos-{slot}", "options"),
-            Output(f"sa-peak-checklist-pos-{slot}", "value"),
-            Output(f"sa-peak-checklist-neg-{slot}", "options"),
-            Output(f"sa-peak-checklist-neg-{slot}", "value"),
+            Output(f"sa-peak-rows-pos-{slot}", "children"),
+            Output(f"sa-peak-rows-neg-{slot}", "children"),
         ]
 
     @app.callback(_checklist_outputs, Input("sa-session-store", "data"))
@@ -1557,6 +1591,7 @@ def build_standards_annotation_gui(
         idx = int(session.get("compound_idx", 0))
         name = _get_compound_name(idx)
         checked_keys_dict = session.get("checked_peaks")
+        ema_prod = session.get("ema_prod") or {}
         chroms = compound_chroms.get(name, [])
 
         result = []
@@ -1580,7 +1615,10 @@ def build_standards_annotation_gui(
                 pos_opts, neg_opts = [], []
                 pos_checked, neg_checked = [], []
 
-            result += [options, checked, pos_opts, pos_checked, neg_opts, neg_checked]
+            result += [
+                _build_peak_rows(slot, "pos", pos_opts, pos_checked, ema_prod),
+                _build_peak_rows(slot, "neg", neg_opts, neg_checked, ema_prod),
+            ]
 
         return result
 
@@ -1641,13 +1679,18 @@ def build_standards_annotation_gui(
         for value in values:
             checked_dict[value] = value in checked
         session["checked_peaks"] = checked_dict
+        # Unchecking a peak forgets its EMA-prod choice (re-checking defaults it to on)
+        ema_prod = dict(session.get("ema_prod") or {})
+        for value in values - checked:
+            ema_prod.pop(value, None)
+        session["ema_prod"] = ema_prod
         return session
 
     for _slot in range(MAX_CHROMS):
         def _make_pos_checklist_cb(slot):
             @app.callback(
                 Output("sa-session-store", "data", allow_duplicate=True),
-                Input(f"sa-peak-checklist-pos-{slot}", "value"),
+                Input({"type": "sa-peak-cb", "slot": slot, "pol": "pos", "uid": ALL}, "value"),
                 State("sa-session-store", "data"),
                 State("sa-compound-dd", "value"),
                 prevent_initial_call=True,
@@ -1655,6 +1698,7 @@ def build_standards_annotation_gui(
             def update_pos_checked(checked_values, session, compound_idx):
                 if session is None:
                     raise dash.exceptions.PreventUpdate
+                checked_values = _flatten_checked(checked_values)
                 session = dict(session)
                 idx = int(compound_idx or 0)
                 name = _get_compound_name(idx)
@@ -1673,7 +1717,7 @@ def build_standards_annotation_gui(
         def _make_neg_checklist_cb(slot):
             @app.callback(
                 Output("sa-session-store", "data", allow_duplicate=True),
-                Input(f"sa-peak-checklist-neg-{slot}", "value"),
+                Input({"type": "sa-peak-cb", "slot": slot, "pol": "neg", "uid": ALL}, "value"),
                 State("sa-session-store", "data"),
                 State("sa-compound-dd", "value"),
                 prevent_initial_call=True,
@@ -1681,6 +1725,7 @@ def build_standards_annotation_gui(
             def update_neg_checked(checked_values, session, compound_idx):
                 if session is None:
                     raise dash.exceptions.PreventUpdate
+                checked_values = _flatten_checked(checked_values)
                 session = dict(session)
                 idx = int(compound_idx or 0)
                 name = _get_compound_name(idx)
@@ -1694,20 +1739,33 @@ def build_standards_annotation_gui(
             return update_neg_checked
         _make_neg_checklist_cb(_slot)
 
-    # Hidden combined checklist (no-op)
+    # Per-slot EMA-prod toggles (only for checked peaks; on by default)
     for _slot in range(MAX_CHROMS):
-        def _make_checklist_cb(slot):
+        def _make_ema_prod_cb(slot):
             @app.callback(
                 Output("sa-session-store", "data", allow_duplicate=True),
-                Input(f"sa-peak-checklist-{slot}", "value"),
+                Input({"type": "sa-emaprod-cb", "slot": slot, "pol": ALL, "uid": ALL}, "value"),
+                State({"type": "sa-emaprod-cb", "slot": slot, "pol": ALL, "uid": ALL}, "id"),
                 State("sa-session-store", "data"),
-                State("sa-compound-dd", "value"),
                 prevent_initial_call=True,
             )
-            def update_checked(checked_values, session, compound_idx):
-                raise dash.exceptions.PreventUpdate
-            return update_checked
-        _make_checklist_cb(_slot)
+            def update_ema_prod(values, ids, session):
+                if session is None or read_only:
+                    raise dash.exceptions.PreventUpdate
+                checked_dict = session.get("checked_peaks") or {}
+                ema_prod = dict(session.get("ema_prod") or {})
+                previous = dict(ema_prod)
+                for component_id, value in zip(ids or [], values or []):
+                    uid = str(component_id["uid"])
+                    if checked_dict.get(uid, False):
+                        ema_prod[uid] = bool(value)
+                    else:
+                        ema_prod.pop(uid, None)
+                if ema_prod == previous:
+                    raise dash.exceptions.PreventUpdate
+                return {**session, "ema_prod": ema_prod}
+            return update_ema_prod
+        _make_ema_prod_cb(_slot)
 
     # Per-slot analyst notes
     for _slot in range(MAX_CHROMS):
@@ -1944,7 +2002,10 @@ def build_standards_annotation_gui(
         checked_keys_dict = session.get("checked_peaks") or {}
         checked_list = [k for k, v in checked_keys_dict.items() if v]
         notes_by_chrom = session.get("analyst_notes_by_chrom", {})
-        return name, checked_list, notes_by_chrom
+        # EMA-prod is on for a checked peak unless the analyst turned it off
+        ema_choices = session.get("ema_prod") or {}
+        ema_prod = {k for k in checked_list if ema_choices.get(k, True)}
+        return name, checked_list, notes_by_chrom, ema_prod
 
     def _load_new_compound(new_idx: int) -> tuple[dict, dict]:
         new_name = _get_compound_name(new_idx)
@@ -1952,6 +2013,7 @@ def build_standards_annotation_gui(
         new_session = {
             "compound_idx": new_idx,
             "checked_peaks": restored["checked_peaks"],
+            "ema_prod": restored["ema_prod"],
             "analyst_notes_by_chrom": restored["analyst_notes_by_chrom"],
         }
         new_render = {
@@ -2007,11 +2069,11 @@ def build_standards_annotation_gui(
         On a failed save the current compound stays loaded (stores untouched)
         and a red toast explains why.
         """
-        name, checked_list, notes_by_chrom = _extract_session_for_save(session)
+        name, checked_list, notes_by_chrom, ema_prod = _extract_session_for_save(session)
         new_name = _get_compound_name(new_idx)
         no = dash.no_update
         try:
-            _save_compound_selections(name, checked_list, notes_by_chrom, new_name)
+            _save_compound_selections(name, checked_list, notes_by_chrom, new_name, ema_prod)
         except Exception as exc:  # already logged with traceback in _save_compound_selections
             body = html.Div([
                 html.Div(f"{name} was NOT saved", className="toast-title"),
@@ -2155,9 +2217,9 @@ def build_standards_annotation_gui(
     def save_and_exit(n_clicks, session):
         if not n_clicks or session is None:
             raise dash.exceptions.PreventUpdate
-        name, checked_list, notes_by_chrom = _extract_session_for_save(session)
+        name, checked_list, notes_by_chrom, ema_prod = _extract_session_for_save(session)
         try:
-            _save_compound_selections(name, checked_list, notes_by_chrom)
+            _save_compound_selections(name, checked_list, notes_by_chrom, ema_prod_uids=ema_prod)
         except Exception as exc:  # logged in _save_compound_selections; the app keeps running
             return dash.no_update, f"Save failed — the app is still running: {type(exc).__name__}: {exc}"
         if read_only:

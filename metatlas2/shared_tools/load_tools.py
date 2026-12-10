@@ -1009,8 +1009,17 @@ def load_standards_config(config_path: str) -> dict[str, Any]:
         raise FileNotFoundError(
             f"standards_input_file not found: {project['standards_input_file']}"
         )
-    if "chem_source" in project and not isinstance(project["chem_source"], str):
-        raise ValueError("PROJECT.chem_source must be a string.")
+    # Atlas tags and chemical source are per compound row in the input CSV now.
+    if "chem_source" in project:
+        raise ValueError(
+            "PROJECT.chem_source is no longer supported; add a 'chem_source' column to the "
+            "standards input CSV instead."
+        )
+    if "tags" in config:
+        raise ValueError(
+            "TAGS is no longer supported; add a 'tags' column (';'-separated, blank = EMA-all) "
+            "to the standards input CSV instead."
+        )
 
     # Apply defaults for optional sections
     config.setdefault("extraction", {})
@@ -1023,12 +1032,6 @@ def load_standards_config(config_path: str) -> dict[str, Any]:
     config["extraction"].setdefault("max_workers", 4)
 
     config.setdefault("gui", {})
-    tags = config.setdefault("tags", {"atlas": ["EMA"]})
-    if not isinstance(tags, dict) or "atlas" not in tags:
-        raise ValueError("TAGS must be a mapping containing 'atlas'.")
-    tags["atlas"] = normalize_atlas_tags(tags["atlas"], "TAGS.atlas")
-    if any(";" in tag for tag in tags["atlas"]):
-        raise ValueError("TAGS.atlas entries cannot contain semicolons.")
 
     logger.info(f"Loaded standards annotation config from {config_path}")
     return config

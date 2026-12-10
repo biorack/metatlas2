@@ -37,7 +37,8 @@ pio.templates["metatlas"] = go.layout.Template(
                    showgrid=False, zeroline=False, automargin=True,
                    title=dict(font=dict(size=18), standoff=16), tickfont=dict(size=16),
                    exponentformat="e"),
-        hoverlabel=dict(bgcolor="white", bordercolor="#cbd2d9",
+        # Semi-transparent so the data under the hover box stays visible.
+        hoverlabel=dict(bgcolor="rgba(255,255,255,0.55)", bordercolor="rgba(203,210,217,0.6)",
                         font=dict(family=FONT_STACK, size=15, color=TEXT_COLOR)),
         title=dict(font=dict(family=FONT_STACK, size=18, color=TEXT_COLOR)),
     )

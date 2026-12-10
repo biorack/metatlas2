@@ -94,6 +94,13 @@
   accent-color: var(--accent);
 }
 
+/* One peak per row: selection checkbox (left) + EMA-prod toggle (right-aligned) */
+.sa-peak-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
+.sa-peak-main { flex: 1 1 auto; min-width: 0; }
+.sa-emaprod { flex: 0 0 auto; margin-left: auto; }
+.sa-emaprod-option { white-space: nowrap; font-size: 0.78rem; color: var(--muted, #616e7c); }
+.sa-emaprod-option:has(input:checked) { color: inherit; }
+
 /* Manual peak entry row */
 .sa-manual-row { margin-top: 6px; margin-bottom: 6px; }
 .sa-manual-row .Select-control,
