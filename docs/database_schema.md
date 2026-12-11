@@ -498,13 +498,13 @@ sa_peaks ── sa_peak_ms2                    ├─ sa_run_state
 | Table | Key | Contents |
 |---|---|---|
 | `sa_compounds` | `compound_uid` | One row per compound name + adduct with structure and theoretical m/z. |
-| `sa_extraction_targets` | `mz_rt_uid` | One row per compound/adduct/file extraction target with RT window and the input row's annotation notes, `tags` (blank = `EMA-all`) and `chem_source`. |
+| `sa_extraction_targets` | `mz_rt_uid` | One row per compound/adduct/file extraction target with RT window and the input row's annotation notes, `tags` (default `EMA` tag + input-CSV tags, unless setup used `--no-default-tag`) and `chem_source`. |
 | `sa_ms1`, `sa_ms2`, `sa_tic`, `sa_injbl_ms1` | per table | Extracted EICs, MS2 scans, TIC, and injection-blank EICs. |
 | `sa_ms1_sources` | compound, chromatography, polarity | The MS1 file chosen for each group. |
 | `sa_peaks` | `peak_uid` | Detected and manual peaks. `created_in_annotation_run` is set for manual peaks; a frozen run only shows peaks created in or before it. |
 | `sa_peak_ms2` | `peak_uid`, `filename` | Closest MS2 scan per peak and CE file. |
 | `sa_annotation_runs` | `annotation_run_id` | Status (`draft`/`frozen`), parent run, created/frozen dates and analyst, summary directory, Drive link, GUI checkpoint. At most one draft. |
-| `sa_run_selections` | run, `peak_uid` | Selected peaks, analyst notes and the `ema_prod` flag (adds the `EMA-prod` atlas tag) in a run. |
+| `sa_run_selections` | run, `peak_uid` | Selected peaks, analyst notes and the `ema_prod` flag (the GUI **prod** box; adds the `production` atlas tag) in a run. |
 | `sa_run_no_good_peaks` | run, compound, chromatography, polarity | Explicit "No good peaks" decisions. |
 | `sa_run_compound_notes` | run, compound, chromatography | Analyst notes per compound and chromatography. |
 | `sa_run_state` | run, `compound_uid`, chromatography | Pending/complete status used to resume the GUI. |
