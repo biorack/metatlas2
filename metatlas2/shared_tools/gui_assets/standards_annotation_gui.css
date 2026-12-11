@@ -94,7 +94,7 @@
   accent-color: var(--accent);
 }
 
-/* One peak per row: selection checkbox (left) + EMA-prod toggle (right-aligned) */
+/* One peak per row: selection checkbox (left) + prod toggle (right-aligned) */
 .sa-peak-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
 .sa-peak-main { flex: 1 1 auto; min-width: 0; }
 .sa-emaprod { flex: 0 0 auto; margin-left: auto; }

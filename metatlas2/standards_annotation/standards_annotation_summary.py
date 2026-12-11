@@ -700,8 +700,9 @@ def make_standards_annotation_table(
     ``selections_df`` must have columns from ``load_selected_peaks_with_ms2()``.
     When ``aligned`` is true, include the aligned RT values and signed peak shift.
     ``rt_delta`` is computed as ``rt_peak_aligned - rt_peak`` if not already present.
-    The last two columns are the input row's ``chem_source`` and the peak's
-    final atlas ``tags``.
+    Rows are sorted by compound label, chromatography, polarity, then peak
+    intensity (highest first). Identity, RT, intensity, ``tags``, notes and
+    ``chem_source`` columns lead; the remaining columns follow.
     """
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -721,7 +722,7 @@ def make_standards_annotation_table(
 
     df = selections_df.copy()
     df["mz_ppm_error"] = df.apply(_ppm, axis=1)
-    # Final atlas tags: input-CSV tags + EMA-all (+ EMA-prod when flagged in the GUI)
+    # Final atlas tags: stored row tags (+ production when flagged prod in the GUI)
     df["tags"] = [
         final_peak_tags(tags, bool(flag) if not pd.isna(flag) else False)
         for tags, flag in zip(
@@ -795,24 +796,38 @@ def make_standards_annotation_table(
         "GUI Peak Num", "chem_source", "tags",
     ]
 
+    # Leading columns in a fixed order; everything else follows in its existing order.
+    leading_cols = [
+        "peak_label", "compound_name", "peak_num", "inchi_key", "adduct", "polarity",
+        "chromatography", "rt_peak", "rt_min", "rt_max", "peak_intensity", "tags",
+        "analyst_notes", "annotation_notes", "chem_source",
+    ]
+    names = dict(zip(output_cols, display_names))
+    output_cols = leading_cols + [c for c in output_cols if c not in leading_cols]
+
     if aligned:
+        # Aligned RT values sit right after their measured counterparts.
         for field, name in (
             ("rt_peak", "RT peak"),
             ("rt_min", "RT min"),
             ("rt_max", "RT max"),
         ):
-            pos = output_cols.index(field) + 1
-            output_cols.insert(pos, f"{field}_aligned")
-            display_names.insert(pos, f"Aligned {name}")
-        pos = output_cols.index("rt_peak_aligned") + 1
-        output_cols.insert(pos, "rt_delta")
-        display_names.insert(pos, "RT diff")
+            output_cols.insert(output_cols.index(field) + 1, f"{field}_aligned")
+            names[f"{field}_aligned"] = f"Aligned {name}"
+        output_cols.insert(output_cols.index("rt_peak_aligned") + 1, "rt_delta")
+        names["rt_delta"] = "RT diff"
 
     missing = set(output_cols) - set(df.columns)
     if missing:
         raise ValueError(f"Cannot write summary table; missing columns: {sorted(missing)}")
 
-    out_df = df[output_cols].rename(columns=dict(zip(output_cols, display_names)))
+    df = df.sort_values(
+        ["peak_label", "chromatography", "polarity", "peak_intensity"],
+        ascending=[True, True, True, False],
+        na_position="last",
+        kind="stable",
+    )
+    out_df = df[output_cols].rename(columns=names)
     out_df.to_csv(csv_path, index=False)
     logger.info(f"Summary table written to {csv_path}")
 

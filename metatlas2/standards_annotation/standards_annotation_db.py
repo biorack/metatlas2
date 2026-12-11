@@ -16,7 +16,7 @@ Extraction layer (written once by ``standards-annotation``; never modified by re
 
 Annotation runs (one per review iteration; ``draft`` until summarized, then ``frozen``):
   sa_annotation_runs    — run number, status, dates, output directory, GUI checkpoint
-  sa_run_selections     — selected peaks, analyst notes and EMA-prod flag per run
+  sa_run_selections     — selected peaks, analyst notes and prod flag per run
   sa_run_no_good_peaks  — explicit no-good-peaks choices per run
   sa_run_compound_notes — analyst notes per run, compound and chromatography
   sa_run_state          — per-run (compound_uid, chromatography) annotation status
@@ -201,7 +201,7 @@ def create_project_db(db_path: str) -> None:
                 rt_max                 REAL,
                 collision_energy_label TEXT DEFAULT '',
                 annotation_notes       TEXT DEFAULT '',
-                tags                   TEXT NOT NULL DEFAULT 'EMA-all',
+                tags                   TEXT NOT NULL DEFAULT '',
                 chem_source            TEXT DEFAULT ''
             )
         """)
@@ -709,7 +709,7 @@ def save_extraction_to_db(
                         float(row.get("rt_max", 20.0)),
                         str(row.get("collision_energy_label", "")),
                         str(row.get("annotation_notes", "")),
-                        str(row.get("tags", "") or "EMA-all"),
+                        str(row.get("tags", "") or ""),
                         str(row.get("chem_source", "") or ""),
                     ))
                 if target_rows:
@@ -2012,7 +2012,7 @@ def load_deposit_source(db_path: str, alignment_run_id: int) -> pd.DataFrame:
 
     One row per aligned peak (in alignment output order) with aligned RTs,
     peak and compound identity, structures, the annotation run's analyst
-    notes and EMA-prod flag, the input row's annotation notes, tags
+    notes and prod flag, the input row's annotation notes, tags
     (``input_tags``) and ``chem_source``, and an ``ms2_scans`` list from
     ``sa_peak_ms2``.
     """

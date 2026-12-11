@@ -290,10 +290,10 @@ def test_gui_no_good_option_without_detected_peaks_and_resume(project, monkeypat
     neg_options, neg_checked, neg_ema = _rows(output[1])
     assert any(o["value"] == "__no_good__:C18:NEG" for o in neg_options)
     assert neg_checked == ["__no_good__:C18:NEG"]
-    assert "__no_good__:C18:NEG" not in neg_ema  # no EMA-prod toggle on "No good peaks"
+    assert "__no_good__:C18:NEG" not in neg_ema  # no prod toggle on "No good peaks"
     pos_options, _, pos_ema = _rows(output[0])
-    assert pos_ema["p1"].options[0]["label"] == "EMA-prod"
-    # EMA-prod is on by default for a selected peak
+    assert pos_ema["p1"].options[0]["label"] == "prod"
+    # prod is on by default for a selected peak
     assert not pos_ema["p1"].options[0]["disabled"] and pos_ema["p1"].value == ["p1"]
     session = callbacks["update_pos_checked"](["p1", "__no_good__:C18:POS"], session, 0)
     assert session["checked_peaks"]["__no_good__:C18:POS"]
@@ -306,7 +306,7 @@ def test_gui_no_good_option_without_detected_peaks_and_resume(project, monkeypat
     selections = db.load_analyst_selections(project)
     assert selections["peak_uid"].tolist() == ["p1"]
     assert selections["ema_prod"].tolist() == [True]
-    # The analyst can turn EMA-prod off; that choice is saved and restored
+    # The analyst can turn prod off; that choice is saved and restored
     ema_id = {"type": "sa-emaprod-cb", "slot": 0, "pol": "pos", "uid": "p1"}
     session = callbacks["update_ema_prod"]([[]], [ema_id], session)
     assert session["ema_prod"] == {"p1": False}
@@ -349,16 +349,17 @@ def test_setup_creates_new_project_and_runs_extraction(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "create_project_db", lambda path: calls.append(("db", path)))
     monkeypatch.setattr("metatlas2.standards_annotation.standards_annotation_tools.detect_and_save_peaks",
                         lambda obj, peak_params: calls.append(("peaks", obj, peak_params)))
-    def extraction(*_):
+    def extraction(*_, default_tag):
         from metatlas2.standards_annotation.standards_annotation_tools import detect_and_save_peaks
-        calls.append(("extract",))
+        calls.append(("extract", default_tag))
         detect_and_save_peaks(data, peak_params=config["extraction"]["peak_finding"])
         return data
     monkeypatch.setattr("metatlas2.standards_annotation.standards_annotation_tools.run_standards_extraction", extraction)
     monkeypatch.setattr("metatlas2.shared_tools.notebook_generator.generate_standards_annotation_notebook",
                         lambda **_: calls.append(("notebook",)) or str(root / "notebook.ipynb"))
-    run_standards_annotation(str(config_file))
+    run_standards_annotation(str(config_file), default_tag=False)
     assert [call[0] for call in calls] == ["db", "extract", "peaks", "notebook"]
+    assert calls[1] == ("extract", False)
     assert calls[2][1:] == (data, {"x": 1})
     assert root.is_dir()
     assert (root / "my_config.yaml").read_text() == config_file.read_text()
@@ -670,13 +671,17 @@ def test_standards_config_rejects_tags_and_chem_source(tmp_path):
 def test_input_tags_and_final_peak_tags():
     from metatlas2.standards_annotation import standards_annotation_tools as sat
 
-    assert sat.normalize_input_tags("") == "EMA-all"
-    assert sat.normalize_input_tags(float("nan")) == "EMA-all"
-    assert sat.normalize_input_tags(" a ; b;a ;") == "a;b"
-    assert sat.final_peak_tags("EMA-all") == "EMA-all"
-    assert sat.final_peak_tags("McGuiness") == "McGuiness;EMA-all"
-    assert sat.final_peak_tags("McGuiness;EMA-all", True) == "McGuiness;EMA-all;EMA-prod"
-    assert sat.final_peak_tags("", True) == "EMA-all;EMA-prod"
+    assert sat.normalize_input_tags("") == "EMA"
+    assert sat.normalize_input_tags(float("nan")) == "EMA"
+    assert sat.normalize_input_tags(" a ; b;a ;") == "EMA;a;b"
+    assert sat.normalize_input_tags("a;EMA") == "EMA;a"
+    assert sat.normalize_input_tags("", default_tag=False) == ""
+    assert sat.normalize_input_tags(" a ; b;a ;", default_tag=False) == "a;b"
+    assert sat.final_peak_tags("EMA") == "EMA"
+    assert sat.final_peak_tags("EMA;McGuiness") == "EMA;McGuiness"
+    assert sat.final_peak_tags("EMA;McGuiness", True) == "EMA;McGuiness;production"
+    assert sat.final_peak_tags("", True) == "production"
+    assert sat.final_peak_tags("production", True) == "production"
 
 
 def test_ema_prod_round_trips_through_selections(project):
@@ -685,7 +690,7 @@ def test_ema_prod_round_trips_through_selections(project):
     assert selections["ema_prod"].to_dict() == {"p1": True, "p3": False}
     loaded = db.load_selected_peaks_with_ms2(project).set_index("peak_uid")
     assert loaded["ema_prod"].to_dict() == {"p1": True, "p3": False}
-    assert loaded["input_tags"].tolist() == ["EMA-all", "EMA-all"]
+    assert loaded["input_tags"].tolist() == ["", ""]
 
 
 @pytest.mark.parametrize("skip", [False, True])
@@ -736,8 +741,15 @@ def test_annotation_runs_and_multiple_alignments_use_chosen_run(project, tmp_pat
     assert db.get_annotation_run(project, 1)["output_dir"] == str(annotation_dir)
     table = pd.read_csv(annotation_dir / "StandardsAnnotation_Summary_run.csv")
     assert table.columns[:2].tolist() == ["Compound Label", "Compound Name"]
-    assert table.columns[-3:].tolist() == ["GUI Peak Num", "chem_source", "tags"]
-    assert table["tags"].tolist() == ["test;EMA-all", "test;EMA-all;EMA-prod"]
+    assert table.columns[:15].tolist() == [
+        "Compound Label", "Compound Name", "Peak #", "InChIKey", "Adduct", "Polarity",
+        "Chromatography", "RT peak", "RT min", "RT max", "Peak Intensity", "tags",
+        "Analyst Notes", "Annotation Notes", "chem_source",
+    ]
+    assert table.columns[15:18].tolist() == [
+        "MS1 File Collision Energy", "Source File", "Theoretical m/z"]
+    assert table.columns[-1] == "GUI Peak Num"
+    assert table["tags"].tolist() == ["test", "test;production"]
     assert table["GUI Peak Num"].tolist() == [1, 3]
     assert table["Compound Label"].tolist() == ["A (peak1)", "A (peak2)"]
     monkeypatch.setattr("metatlas2.shared_tools.load_tools.load_standards_config", lambda _: config)
@@ -748,7 +760,7 @@ def test_annotation_runs_and_multiple_alignments_use_chosen_run(project, tmp_pat
     assert (alignment_id, first_run) == (1, annotation_dir / "rt_alignment_1")
     csv = first_run / "StandardsAnnotation_Summary_Aligned_run.csv"
     first = pd.read_csv(csv)
-    assert first["tags"].tolist() == ["test;EMA-all", "test;EMA-all;EMA-prod"]
+    assert first["tags"].tolist() == ["test", "test;production"]
     assert first["chem_source"].tolist() == ["Vendor 1", "Vendor 1"]
     assert (first_run / "model_figures" / "RTAlignment-All__run__C18.pdf").read_bytes().startswith(b"%PDF")
     assert first["Peak #"].tolist() == [1, 2]
@@ -784,7 +796,7 @@ def test_annotation_runs_and_multiple_alignments_use_chosen_run(project, tmp_pat
     assert runs["alignment_run_id"].tolist() == [1, 2, 3]
     assert runs["annotation_run_id"].tolist() == [1, 1, 2]
     assert runs["n_aligned_peaks"].tolist() == [2, 2, 1]
-    assert runs["tags"].tolist() == ["test;EMA-all;EMA-prod"] * 2 + ["test;EMA-all"]
+    assert runs["tags"].tolist() == ["test;production"] * 2 + ["test"]
     models = db.load_alignment_models(project, 2)
     assert json.loads(models.loc[0, "params"])["exclude_inchikeys"] == ["key"]
     aligned = db.load_aligned_peaks(project, 1)
@@ -1282,7 +1294,7 @@ def deposit_project(project, tmp_path, monkeypatch):
             )
     config = {"project": {"standards_run_name": "run", "owner": "jgi"}, "rt_alignment": {"C18": {}}}
     with duckdb.connect(project) as conn:
-        conn.execute("UPDATE sa_extraction_targets SET chem_source = 'Vendor 123'")
+        conn.execute("UPDATE sa_extraction_targets SET chem_source = 'Vendor 123', tags = 'EMA'")
         conn.execute("UPDATE sa_run_selections SET ema_prod = TRUE WHERE peak_uid = 'p3'")
     monkeypatch.setattr(db, "get_project_output_root", lambda _: tmp_path)
     monkeypatch.setattr(db, "get_project_db_path", lambda _: project)
@@ -1370,7 +1382,7 @@ def test_deposit_dry_run_builds_previews_from_database(deposit_project, monkeypa
     assert atlas["rt_max"].astype(float).tolist() == pytest.approx(reviewed["Aligned RT max"].tolist())
     assert atlas["mz"].astype(float).tolist() == [100, 100]
     assert atlas["mz_tolerance"].astype(float).tolist() == [5, 5]
-    assert atlas["tags"].tolist() == ["EMA-all", "EMA-all;EMA-prod"]
+    assert atlas["tags"].tolist() == ["EMA", "EMA;production"]
     assert atlas["polarity"].tolist() == ["positive", "positive"]
     assert atlas["identification_notes"].tolist() == ["note; annotation", "note; annotation"]
     assert atlas["formula"].tolist() == ["C2H6O", "C2H6O"]
@@ -2105,24 +2117,24 @@ def test_gui_edits_new_draft_and_views_frozen_run_read_only(project, monkeypatch
     assert db.load_analyst_selections(project, 2)["peak_uid"].tolist() == ["p3"]
 
 
-def test_ema_prod_removed_outside_rt_window(monkeypatch):
+def test_prod_removed_outside_rt_window(monkeypatch):
     warnings = []
     monkeypatch.setattr(deposit.logger, "warning", lambda message, *args: warnings.append(message % args))
     rows = [
-        ("HILICZ", 0.79, "EMA-all;EMA-prod"), ("HILICZ", 0.8, "EMA-all;EMA-prod"),
-        ("HILICZ", 17.5, "x;EMA-prod;EMA-all"), ("HILICZ", 17.6, "x;EMA-prod;EMA-all"),
-        ("C18", 0.49, "EMA-all;EMA-prod"), ("C18", 10.0, "EMA-all;EMA-prod"),
-        ("C18", 10.01, "EMA-all;EMA-prod"), ("C18", 12.0, "EMA-all"), ("OTHER", 50.0, "EMA-all;EMA-prod"),
+        ("HILICZ", 0.79, "EMA;production"), ("HILICZ", 0.8, "EMA;production"),
+        ("HILICZ", 17.5, "x;production;EMA"), ("HILICZ", 17.6, "x;production;EMA"),
+        ("C18", 0.49, "EMA;production"), ("C18", 10.0, "EMA;production"),
+        ("C18", 10.01, "EMA;production"), ("C18", 12.0, "EMA"), ("OTHER", 50.0, "EMA;production"),
     ]
     atlas = pd.DataFrame([
         {"label": f"c{i}", "adduct": "[M+H]+", "chromatography": chrom, "rt_peak": rt, "tags": tags}
         for i, (chrom, rt, tags) in enumerate(rows)
     ])
-    result = deposit.enforce_ema_prod_rt_windows(atlas)
+    result = deposit.enforce_prod_rt_windows(atlas)
     assert result["tags"].tolist() == [
-        "EMA-all", "EMA-all;EMA-prod", "x;EMA-prod;EMA-all", "x;EMA-all",
-        "EMA-all", "EMA-all;EMA-prod", "EMA-all", "EMA-all", "EMA-all;EMA-prod",
+        "EMA", "EMA;production", "x;production;EMA", "x;EMA",
+        "EMA", "EMA;production", "EMA", "EMA", "EMA;production",
     ]
     assert atlas["tags"].tolist() == [tags for _, _, tags in rows]  # input not modified
-    assert len(warnings) == 4 and all("EMA-prod" in w for w in warnings)
+    assert len(warnings) == 4 and all("production" in w for w in warnings)
     assert "c0" in warnings[0] and "0.790" in warnings[0]

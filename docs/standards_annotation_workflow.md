@@ -94,7 +94,7 @@ column must exactly match (case-insensitive) the 13th underscore-separated filen
 | `group_name` | The sample name parsed from the HDF5 filename, matched case-insensitively. It is not a substring search - the group in the input CSV must match the filename field exactly. |
 | `rt_min`, `rt_max` | Optional: The expected extraction window in minutes. Blank or nonnumeric values default to 0 and 20 min, respectively. |
 | `annotation_notes` | Optional: Existing notes for this input row for reference, carried through to the GUI, summaries, and atlases. |
-| `tags` | Optional: Centralized-atlas tags for this row's compound, separated by `;` (e.g. `McGuiness;sorghum`). Every selected peak also gets `EMA-all`, so a blank cell gives just `EMA-all`. Peaks flagged **EMA-prod** in the GUI also get `EMA-prod`. |
+| `tags` | Optional: Centralized-atlas tags for this row's compound, separated by `;` (e.g. `McGuiness;sorghum`). Every peak also gets the default `EMA` tag (first, unless setup ran with `--no-default-tag`), so a blank cell gives just `EMA`. Peaks flagged **prod** in the GUI also get `production`. |
 | `chem_source` | Optional: Where the reference standard was obtained (vendor, mix name, PI, or conventionally `individual standard`). Written to the `chem_source` column of the deposited atlas rows; blank if omitted. |
 
 ### Rules and checks for expanding the input CSV
@@ -186,11 +186,11 @@ use `uid`.
 Atlas tags and `chem_source` are set per row in the input CSV (`tags` and
 `chem_source` columns), not in the config; a config that still has `TAGS` or
 `PROJECT.chem_source` is rejected. The deposited atlas `tags` of a selected peak
-are its input-CSV tags plus `EMA-all`, plus `EMA-prod` if it was flagged in the
-GUI. These are separate from the QC atlas selector
+are `EMA` (unless setup ran with `--no-default-tag`), then its input-CSV tags,
+plus `production` if it was flagged **prod** in the GUI. These are separate from the QC atlas selector
 `RT_ALIGNMENT.<chrom>.ATLAS.tags`. Both columns can still be edited manually in
 the atlas preview before uploading. As a final check before upload (non-dry-run
-deposit), `EMA-prod` is removed, with a warning, from any atlas row whose
+deposit), `production` is removed, with a warning, from any atlas row whose
 `rt_peak` is outside its chromatography's window: HILICZ 0.8–17.5 min, C18
 0.5–10.0 min.
 
@@ -242,8 +242,13 @@ Other config parameter details:
 ## 4. Start extraction
 
 ```bash
-metatlas2.sh standards-annotation --config_path /absolute/path/to/standards_config.yaml
+metatlas2.sh standards-annotation --config_path /absolute/path/to/standards_config.yaml [--no-default-tag]
 ```
+
+By default every peak gets the `EMA` atlas tag in addition to its input-CSV
+`tags`. Pass `--no-default-tag` to leave it off, so peaks get only their input-CSV
+tags (plus `production` when flagged **prod**). The choice is stored in the project
+database at setup and cannot be changed later for that project.
 
 The command creates a new project directory, project DuckDB, log, copies of the
 config YAML and input CSV, expanded target table, and review notebook. It refuses to overwrite an existing
@@ -335,8 +340,8 @@ status, dates, number of selected peaks, and output directory.
    group across adducts. A no-good decision is not exported as a peak. This stage
    is what determines the values (compound/chromatography/polarity/adduct(s)/peak(s))
    that will be deposited to the centralized atlas. Every selected peak is tagged
-   `EMA-all` (plus the row's input-CSV `tags`). Tick the right-aligned
-   **EMA-prod** box of a selected peak to also tag it `EMA-prod`. The box is
+   `EMA` (unless setup ran with `--no-default-tag`) plus the row's input-CSV `tags`.
+   Tick the right-aligned **prod** box of a selected peak to also tag it `production`. The box is
    enabled only while the peak is selected, and unselecting the peak clears it.
 3. If a suitable peak was missed, choose its **Adduct** and an EIC **RT peak**, then
    click **Add peak**. The manual peak uses that MS1 file, initial
@@ -388,6 +393,13 @@ within each chromatography/polarity/compound/source/adduct group. `GUI Peak Num`
 preserves the original GUI peak number for reference. Summary generation does
 not renumber database peaks, it happens on the fly each time.
 
+Rows are sorted by Compound Label, Chromatography, Polarity, then Peak
+Intensity (highest first). The columns start with Compound Label, Compound
+Name, Peak #, InChIKey, Adduct, Polarity, Chromatography, RT peak, RT min,
+RT max, Peak Intensity, tags, Analyst Notes, Annotation Notes and chem_source;
+all other columns follow. In the aligned CSV, each Aligned RT column (and
+RT diff) comes right after the measured RT column it matches.
+
 Before creating outputs, the summary checks selected adducts for candidate
 isomers within each chromatography and polarity. Compounds are isomers
 when their InChIKeys share the first block or any of their theoretical target
@@ -419,8 +431,8 @@ the whole project:
 
 * `annotation_run_<N>/rt_alignment_<M>/StandardsAnnotation_Summary_Aligned_<standards_run_name>.csv`
   has aligned peak/min/max columns, signed `RT diff` (aligned minus measured
-  peak), and each peak's `chem_source` and final atlas `tags` (input-CSV tags +
-  `EMA-all`, + `EMA-prod` if flagged).
+  peak), and each peak's `chem_source` and final atlas `tags` (`EMA` + input-CSV
+  tags, + `production` if flagged **prod**).
 * `model_figures/` contains per-chromatography model PDFs:
   `RTAlignment-Summary__<run>__<chrom>.pdf` (the fitted model, residuals, and
   compound table) and `RTAlignment-All__<run>__<chrom>.pdf`. The All PDF shows the
@@ -464,7 +476,7 @@ below).
 `annotation_run_<N>/rt_alignment_<M>/deposit_<K>/` and, by default, uploads it
 to Drive for review (set `UPLOAD_ATLAS_AND_MSMS_DEPOSIT_PREVIEW_TO_GDRIVE = False` to skip). **Nothing is deposited**. All content comes from the project
 database (aligned peaks, structures, the annotation run's notes, input annotation
-notes, tags and chem_source from the input CSV, the EMA-prod flags, and the selected
+notes, tags and chem_source from the input CSV, the prod flags, and the selected
 peaks' MS2 scans). After a dry run,
 two output files will be available for review:
 
