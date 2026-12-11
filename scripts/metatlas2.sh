@@ -10,7 +10,7 @@
 #   metatlas2.sh [--image TAG] [--dev] add-compounds --input_csv FILE [--overwrite_db]
 #   metatlas2.sh [--image TAG] [--dev] add-atlases --config_path FILE [--custom]
 #   metatlas2.sh [--image TAG] [--dev] add-msms-refs --config_path FILE
-#   metatlas2.sh [--image TAG] [--dev] standards-annotation --config_path FILE
+#   metatlas2.sh [--image TAG] [--dev] standards-annotation --config_path FILE [--no-default-tag]
 #   metatlas2.sh [--image TAG] [--dev] get-atlases fetch --atlas_uids UID1,UID2 [--output_path PATH] [--database_path PATH]
 #   metatlas2.sh [--image TAG] [--dev] get-atlases query [--chromatography X] [--polarity X] [--atlas_category X] [--atlas_name X] [--created_by X] [--database_path PATH]
 #   metatlas2.sh [--image TAG] [--dev] get-db-table --table-name NAME [--output_path PATH] [--database_path PATH]
@@ -563,11 +563,13 @@ _opt() { _py_str "$(_arg "$1")"; }                             # same, as a Pyth
 _sub_has_flag() { _has_flag "$1" ${SUB_ARGS[@]+"${SUB_ARGS[@]}"}; }
 
 build_py_call() {
-    local cfg ow custom
+    local cfg ow custom deftag
     case "${SUBCOMMAND}" in
         standards-annotation)
             cfg="$(_arg --config_path)"
-            PY_CALL="from metatlas2.standards_annotation.run_standards_annotation import run_standards_annotation; run_standards_annotation('${cfg}')"
+            deftag="True"
+            if _sub_has_flag --no-default-tag; then deftag="False"; fi
+            PY_CALL="from metatlas2.standards_annotation.run_standards_annotation import run_standards_annotation; run_standards_annotation('${cfg}', default_tag=${deftag})"
             ;;
         add-compounds)
             cfg="$(_arg --input_csv)"
