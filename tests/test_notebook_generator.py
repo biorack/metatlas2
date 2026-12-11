@@ -14,7 +14,7 @@ def test_header_displays_input_atlas_tags_and_uid():
         "input_atlas_uid": "atlas-uid",
     })
 
-    assert "Input atlas tags: `EMA, ISTD`" in cell.source
+    assert "Input atlas tags: `EMA AND ISTD`" in cell.source
     assert "Input atlas UID: `atlas-uid`" in cell.source
 
 

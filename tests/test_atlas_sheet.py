@@ -50,7 +50,30 @@ def test_read_sheet_preserves_chem_source_with_reordered_columns(monkeypatch):
     assert result.loc[0, "lcmsrun_source"] == "run.h5"
 
 
-def test_select_centralized_atlas_rows_uses_exact_tag_tokens_and_or_semantics():
+@pytest.mark.parametrize("tags, expected", [
+    (["EMA", "production"], ["both"]),
+    ("EMA", ["both", "ema-only"]),
+    ([["ProtAA"], ["COCONUT"]], ["prot", "coco"]),
+    ([["EMA", "production"], ["COCONUT"]], ["both", "coco"]),
+    (["*"], ["both", "ema-only", "prot", "coco", "untagged"]),
+    (None, ["both", "ema-only", "prot", "coco", "untagged"]),
+])
+def test_tag_selector_and_within_list_or_between_lists(tags, expected):
+    rows = pd.DataFrame([
+        _row(inchi_key="both", tags="EMA;production"),
+        _row(inchi_key="ema-only", tags="EMA"),
+        _row(inchi_key="prot", tags="ProtAA"),
+        _row(inchi_key="coco", tags="COCONUT"),
+        _row(inchi_key="untagged", tags=""),
+        _row(inchi_key="c18", tags="EMA;production", chromatography="C18"),
+    ], columns=atlas_sheet.ATLAS_COLUMNS)
+    selected = atlas_sheet.select_centralized_atlas_rows(
+        rows, tags=tags, chromatography="HILIC", polarity="POS", atlas_category="REF",
+    )
+    assert sorted(selected["inchi_key"]) == sorted(expected)
+
+
+def test_select_centralized_atlas_rows_uses_exact_tag_tokens():
     rows = pd.DataFrame([
         _row(tags="EMA; ISTD"),
         _row(inchi_key="other", tags="EMAX"),
@@ -60,7 +83,7 @@ def test_select_centralized_atlas_rows_uses_exact_tag_tokens_and_or_semantics():
 
     selected = atlas_sheet.select_centralized_atlas_rows(
         rows,
-        tags=["EMA", "QC"],
+        tags=["EMA"],
         chromatography="HILIC",
         polarity="POS",
         atlas_category="REF",
@@ -310,7 +333,7 @@ def test_resolve_config_atlas_inputs_rejects_uid_missing_from_database(monkeypat
 
 @pytest.mark.parametrize(
     "selector",
-    [{}, {"tags": ["QC"], "uid": "qc-atlas"}, {"tags": []}, {"uid": ""}],
+    [{}, {"tags": ["QC"], "uid": "qc-atlas"}, {"tags": ["*", "QC"]}, {"uid": ""}],
 )
 def test_standards_qc_atlas_rejects_invalid_selectors(selector):
     config = {"rt_alignment": {"HILIC": {"ATLAS": {**selector, "polarity": "POS"}}}}
@@ -386,3 +409,22 @@ def test_standards_qc_atlas_rejects_unmatched_tags(monkeypatch):
     config = {"rt_alignment": {"HILIC": {"ATLAS": {"tags": ["QC"], "polarity": "POS"}}}}
     with pytest.raises(ValueError, match="No centralized-atlas rows found"):
         standards_align.load_qc_atlas(config, "HILIC")
+
+
+def test_multiple_peaks_of_same_compound_and_adduct_are_allowed():
+    """Peaks of one compound/adduct differ only by label ("X (peak N)")."""
+    rows = pd.DataFrame([
+        _row(label="Adenine (peak1)", rt_peak="2.0"),
+        _row(label="Adenine (peak2)", rt_peak="3.0"),
+    ], columns=atlas_sheet.ATLAS_COLUMNS)
+    selected = atlas_sheet.select_centralized_atlas_rows(
+        rows, tags=None, chromatography="HILIC", polarity="POS", atlas_category="REF",
+    )
+    assert sorted(selected["label"]) == ["Adenine (peak1)", "Adenine (peak2)"]
+    assert selected["compound_name"].nunique() == 1
+
+    with pytest.raises(ValueError, match="Duplicate centralized-atlas row identities"):
+        atlas_sheet.select_centralized_atlas_rows(
+            pd.concat([rows, rows.iloc[[0]]]), tags=None,
+            chromatography="HILIC", polarity="POS", atlas_category="REF",
+        )

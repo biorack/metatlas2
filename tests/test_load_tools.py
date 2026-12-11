@@ -349,6 +349,48 @@ class TestPortableAtlasSelector:
         assert ldt.normalize_atlas_selector({"tags": ["EMA"]}, "TEST ATLAS") == (["EMA"], None)
 
 
+class TestAtlasTagSelector:
+    def test_flat_list_is_one_and_group(self):
+        assert ldt.normalize_atlas_tags("EMA") == ["EMA"]
+        assert ldt.normalize_atlas_tags([" EMA", "production", "EMA"]) == ["EMA", "production"]
+        assert ldt.normalize_atlas_tags([["EMA", "production"]]) == ["EMA", "production"]
+        assert ldt.atlas_tag_groups(["EMA", "production"]) == [["EMA", "production"]]
+
+    def test_list_of_lists_is_or_of_groups(self):
+        assert ldt.normalize_atlas_tags([["ProtAA"], ["COCONUT"], ["ProtAA"]]) == [["ProtAA"], ["COCONUT"]]
+        assert ldt.normalize_atlas_tags([["EMA", "production"], ["ProtAA"]]) == [
+            ["EMA", "production"], ["ProtAA"]]
+
+    @pytest.mark.parametrize("value", [[[]], ["EMA", ["ProtAA"]], ["*", "EMA"], [""], [[" "]], 5, [["EMA", 1]]])
+    def test_invalid_selectors_rejected(self, value):
+        with pytest.raises(ValueError):
+            ldt.normalize_atlas_tags(value)
+
+    @pytest.mark.parametrize("value", [None, "", " ", [], "*", ["*"], [["*"]]])
+    def test_blank_selects_all_rows(self, value):
+        assert ldt.normalize_atlas_tags(value) == ["*"]
+        assert ldt.selects_all_atlas_rows(value)
+        assert ldt.format_atlas_tags(["*"]) == "all rows (no tag filter)"
+
+    def test_blank_tags_in_selector(self, monkeypatch):
+        monkeypatch.delenv("METATLAS2_PORTABLE", raising=False)
+        assert ldt.normalize_atlas_selector({"tags": None}) == (["*"], None)
+        assert ldt.normalize_atlas_selector({"tags": []}) == (["*"], None)
+        assert ldt.normalize_atlas_selector({"tags": None, "uid": "abc"}) == ([], "abc")
+        assert ldt.normalize_atlas_selector({"tags": [], "uid": "abc"}) == ([], "abc")
+        with pytest.raises(ValueError, match="exactly one"):
+            ldt.normalize_atlas_selector({})
+        with pytest.raises(ValueError, match="cannot be combined"):
+            ldt.normalize_atlas_selector({"tags": [["*"], ["EMA"]]})
+
+    def test_key_and_format(self):
+        assert ldt.atlas_tags_key(["b", "a"]) == ldt.atlas_tags_key([["a", "b"]]) == (("a", "b"),)
+        assert ldt.atlas_tags_key([["y"], ["x"]]) == ldt.atlas_tags_key([["x"], ["y"]])
+        assert ldt.atlas_tags_key([]) == ()
+        assert ldt.format_atlas_tags(["EMA", "production"]) == "EMA AND production"
+        assert ldt.format_atlas_tags([["ProtAA"], ["COCONUT"]]) == "(ProtAA) OR (COCONUT)"
+
+
 class TestMs2ScanAndMarkerParams:
 
     @pytest.mark.parametrize("value", [None, 1, 5])
