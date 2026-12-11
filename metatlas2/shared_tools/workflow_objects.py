@@ -198,7 +198,7 @@ class TargetedAnalysis:
     atlas_category: AtlasCategory
     atlas_name: str
     atlas_uid: str | None = None
-    tags: list[str] = field(default_factory=list)
+    tags: list[str] | list[list[str]] = field(default_factory=list)  # flat = AND; list of lists = OR of groups
     params: dict[str, Any] = field(default_factory=dict)
     chromatography_label: str = field(default="")
     polarity_label: str = field(default="")
@@ -1242,13 +1242,13 @@ def _validate_existing_atlas_selections(
     stored: Metatlas2Config,
 ) -> None:
     """Prevent reusing a run number with different atlas tag or UID selectors."""
-    def selector(atlas_config: dict[str, Any]) -> tuple[str, tuple[str, ...] | str]:
-        tags = tuple(sorted(atlas_config.get("tags") or []))
+    def selector(atlas_config: dict[str, Any]) -> tuple[str, tuple[tuple[str, ...], ...] | str]:
+        tags = ldt.atlas_tags_key(atlas_config.get("tags"))
         if tags:
             return "tags", tags
         return "uid", str(atlas_config.get("uid") or "")
 
-    def rt_selectors(config: Metatlas2Config) -> dict[str, tuple[tuple[str, tuple[str, ...] | str], str]]:
+    def rt_selectors(config: Metatlas2Config) -> dict[str, tuple[tuple[str, tuple[tuple[str, ...], ...] | str], str]]:
         return {
             fpf.normalize_chromatography(chrom): (
                 selector(atlas_cfg.get("ATLAS", {})),
@@ -1259,7 +1259,7 @@ def _validate_existing_atlas_selections(
 
     def targeted_selectors(
         config: Metatlas2Config,
-    ) -> dict[tuple[str, str, str, str], tuple[str, tuple[str, ...] | str]]:
+    ) -> dict[tuple[str, str, str, str], tuple[str, tuple[tuple[str, ...], ...] | str]]:
         return {
             (
                 fpf.normalize_chromatography(ta.chromatography),
@@ -1267,7 +1267,7 @@ def _validate_existing_atlas_selections(
                 ta.atlas_category.value,
                 ta.atlas_name.lower(),
             ): (
-                ("tags", tuple(sorted(ta.tags)))
+                ("tags", ldt.atlas_tags_key(ta.tags))
                 if ta.tags else ("uid", str(ta.atlas_uid or ""))
             )
             for ta in config.targeted_analyses

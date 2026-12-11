@@ -82,19 +82,26 @@ def open_centralized_atlas_worksheet(
     return spreadsheet, spreadsheet.worksheet(worksheet_name)
 
 
-def _normalize_tags(tags: str | list[str]) -> list[str]:
+def _normalize_tags(tags: Any) -> list[str] | list[list[str]]:
     return ldt.normalize_atlas_tags(tags)
 
 
 def select_centralized_atlas_rows(
     atlas_rows: pd.DataFrame,
-    tags: str | list[str],
+    tags: Any,
     chromatography: str,
     polarity: str,
     atlas_category: str,
 ) -> pd.DataFrame:
-    """Select rows matching any exact tag token and the requested method."""
-    selected_tags = _normalize_tags(tags)
+    """Select rows matching the tag selector and the requested method.
+
+    A flat tag list must all be present on a row (AND); a list of tag lists
+    selects rows matching any one list (OR); a blank selector (``["*"]``)
+    selects every row. See
+    :func:`metatlas2.shared_tools.load_tools.normalize_atlas_tags`.
+    """
+    selected_tags = ldt.atlas_tag_groups(tags)
+    all_rows = ldt.selects_all_atlas_rows(tags)
     missing_columns = set(ATLAS_COLUMNS) - set(atlas_rows.columns)
     if missing_columns:
         raise ValueError(f"Centralized atlas data is missing columns: {sorted(missing_columns)}")
@@ -103,8 +110,10 @@ def select_centralized_atlas_rows(
     requested_polarity = fpf.normalize_polarity(polarity)
 
     def row_has_tag(value: Any) -> bool:
+        if all_rows:
+            return True
         row_tags = {tag.strip() for tag in str(value or "").split(";") if tag.strip()}
-        return any(tag in row_tags for tag in selected_tags)
+        return any(all(tag in row_tags for tag in group) for group in selected_tags)
 
     matches = atlas_rows.loc[
         atlas_rows["tags"].map(row_has_tag)
@@ -117,7 +126,7 @@ def select_centralized_atlas_rows(
     ].copy()
     if matches.empty:
         raise ValueError(
-            f"No centralized-atlas rows found for tags {selected_tags}, "
+            f"No centralized-atlas rows found for tags {ldt.format_atlas_tags(selected_tags)}, "
             f"chromatography {chromatography!r}, and polarity {polarity!r}."
         )
 
@@ -152,7 +161,7 @@ def select_centralized_atlas_rows(
 
 def _source_key(
     rows: pd.DataFrame,
-    tags: list[str],
+    tags: list[str] | list[list[str]],
     chromatography: str,
     polarity: str,
 ) -> str:
@@ -160,18 +169,21 @@ def _source_key(
     digest = hashlib.sha256(
         ordered[ATLAS_COLUMNS].to_csv(index=False, lineterminator="\n").encode("utf-8")
     ).hexdigest()
+    groups = [sorted(group) for group in ldt.atlas_tags_key(tags)]
+    # A single AND group keeps the original flat-list form so existing atlases are reused.
+    tag_key = groups[0] if len(groups) == 1 else groups
     return (
         f"google-sheet:{ATLAS_SPREADSHEET}/{ATLAS_WORKSHEET};"
         f"chrom={fpf.normalize_chromatography(chromatography)};"
         f"polarity={fpf.normalize_polarity(polarity)};"
-        f"tags={json.dumps(sorted(tags), separators=(',', ':'))};sha256={digest}"
+        f"tags={json.dumps(tag_key, separators=(',', ':'))};sha256={digest}"
     )
 
 
 def _create_or_reuse_atlas(
     rows: pd.DataFrame,
     *,
-    tags: list[str],
+    tags: list[str] | list[list[str]],
     atlas_name: str,
     atlas_category: Any,
     chromatography: str,
@@ -203,7 +215,7 @@ def _create_or_reuse_atlas(
 
     atlas = dbi.create_new_atlas_from_dataframe(
         atlas_df=rows,
-        atlas_description=f"Centralized atlas sheet selection for tags {', '.join(tags)}",
+        atlas_description=f"Centralized atlas sheet selection for tags {ldt.format_atlas_tags(tags)}",
         atlas_category=atlas_category,
         atlas_name=atlas_name,
         chromatography=chromatography,
@@ -212,7 +224,7 @@ def _create_or_reuse_atlas(
         main_db_path=main_db_path,
     )
     dbi.save_atlas_to_database(atlas, main_db_path)
-    logger.info("Created centralized-sheet atlas %s from tags %s", atlas.atlas_uid, tags)
+    logger.info("Created centralized-sheet atlas %s from tags %s", atlas.atlas_uid, ldt.format_atlas_tags(tags))
     return atlas.atlas_uid
 
 

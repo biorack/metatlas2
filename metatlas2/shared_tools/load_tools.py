@@ -606,11 +606,18 @@ def normalize_atlas_selector(
     atlas_config: Any,
     location: str = "ATLAS",
 ) -> tuple[list[str], str | None]:
-    """Validate mutually exclusive ``tags`` and ``uid`` atlas selectors."""
+    """Validate mutually exclusive ``tags`` and ``uid`` atlas selectors.
+
+    A ``tags`` key left blank (``tags:``, ``tags: []``) selects every
+    centralized-atlas row for the chromatography and polarity, and is returned
+    as ``["*"]``. Alongside a ``uid`` a blank ``tags`` is ignored.
+    """
     if not isinstance(atlas_config, dict):
         raise ValueError(f"{location} must be a mapping with 'tags' or 'uid'")
-    has_tags = "tags" in atlas_config and atlas_config["tags"] is not None
     has_uid = "uid" in atlas_config and atlas_config["uid"] is not None
+    has_tags = "tags" in atlas_config and (
+        not _blank_tags(atlas_config["tags"]) or not has_uid
+    )
     if has_tags and has_uid: # only allow input of one way to get an atlas
         raise ValueError(
             f"{location} has both 'tags' and 'uid'; provide only one of 'tags' or 'uid', not both"
@@ -633,25 +640,97 @@ def normalize_atlas_selector(
     return [], uid.strip()
 
 
-def normalize_atlas_tags(value: Any, location: str = "ATLAS.tags") -> list[str]:
-    """Validate a tag selector and return unique, trimmed tags in input order."""
-    if isinstance(value, str):
-        values = [value]
-    elif isinstance(value, list):
-        values = value
-    else:
-        raise ValueError(f"{location} must be a tag string or a list of tag strings")
+ALL_ATLAS_ROWS_TAG = "*"
 
-    tags: list[str] = []
-    for tag in values:
-        if not isinstance(tag, str) or not tag.strip():
-            raise ValueError(f"{location} must contain only non-empty tag strings")
-        normalized = tag.strip()
-        if normalized not in tags:
-            tags.append(normalized)
-    if not tags:
+
+def _blank_tags(value: Any) -> bool:
+    """True for a ``tags`` value left blank: ``None``, ``""`` or ``[]``."""
+    return value is None or (isinstance(value, str) and not value.strip()) or value == []
+
+
+def normalize_atlas_tags(value: Any, location: str = "ATLAS.tags") -> list[str] | list[list[str]]:
+    """Validate a tag selector and return it in canonical config form.
+
+    One group comes back as a flat list (``[EMA, production]``); several groups
+    as a list of lists; a blank selector (every row) as ``["*"]``. See
+    :func:`atlas_tag_groups` for the meaning.
+    """
+    groups = atlas_tag_groups(value, location)
+    return groups[0] if len(groups) == 1 else groups
+
+
+def atlas_tag_groups(value: Any, location: str = "ATLAS.tags") -> list[list[str]]:
+    """Validate a tag selector and return it as OR-of-AND tag groups.
+
+    A row is selected when it has every tag of at least one group:
+
+    * ``EMA`` or ``[EMA, production]`` (a flat list) is one group: the row must
+      have all of the tags (AND).
+    * ``[[ProtAA], [COCONUT]]`` (a list of lists) is several groups: the row must
+      match any one group (OR). ``[[EMA, production], [ProtAA]]`` selects rows
+      with both EMA and production, plus rows with ProtAA.
+
+    * Blank (``None``, ``""``, ``[]``) or ``"*"`` selects every row:
+      ``[["*"]]``. ``*`` cannot be combined with other tags.
+
+    Tags are trimmed and de-duplicated in input order; duplicate groups are dropped.
+    """
+    if _blank_tags(value):
+        return [[ALL_ATLAS_ROWS_TAG]]
+    if isinstance(value, str):
+        raw_groups = [[value]]
+    elif isinstance(value, list) and value and all(isinstance(v, list) for v in value):
+        raw_groups = value
+    elif isinstance(value, list) and not any(isinstance(v, list) for v in value):
+        raw_groups = [value]
+    else:
+        raise ValueError(
+            f"{location} must be a tag string, a list of tags (all required), or a list "
+            "of tag lists (any one list matches); do not mix tags and lists"
+        )
+
+    groups: list[list[str]] = []
+    for raw_group in raw_groups:
+        group: list[str] = []
+        for tag in raw_group:
+            if not isinstance(tag, str) or not tag.strip():
+                raise ValueError(f"{location} must contain only non-empty tag strings")
+            if tag.strip() not in group:
+                group.append(tag.strip())
+        if not group:
+            raise ValueError(f"{location} must not contain an empty tag list")
+        if sorted(group) not in [sorted(g) for g in groups]:
+            groups.append(group)
+    if not groups:
         raise ValueError(f"{location} must contain at least one tag")
-    return tags
+    if any(ALL_ATLAS_ROWS_TAG in group for group in groups) and groups != [[ALL_ATLAS_ROWS_TAG]]:
+        raise ValueError(
+            f"{location}: '{ALL_ATLAS_ROWS_TAG}' (every row) cannot be combined with other tags"
+        )
+    return groups
+
+
+def selects_all_atlas_rows(value: Any) -> bool:
+    """True when a tag selector selects every centralized-atlas row."""
+    return atlas_tag_groups(value) == [[ALL_ATLAS_ROWS_TAG]]
+
+
+def atlas_tags_key(value: Any) -> tuple[tuple[str, ...], ...]:
+    """Order-independent key of a tag selector, for comparing selectors."""
+    if not value:
+        return ()
+    return tuple(sorted(tuple(sorted(group)) for group in atlas_tag_groups(value)))
+
+
+def format_atlas_tags(value: Any) -> str:
+    """Human-readable tag selector, e.g. ``EMA AND production`` or
+    ``(ProtAA) OR (COCONUT)``."""
+    if not value:
+        return ""
+    if selects_all_atlas_rows(value):
+        return "all rows (no tag filter)"
+    groups = [" AND ".join(group) for group in atlas_tag_groups(value)]
+    return groups[0] if len(groups) == 1 else " OR ".join(f"({g})" for g in groups)
 
 
 def load_metatlas2_config(
