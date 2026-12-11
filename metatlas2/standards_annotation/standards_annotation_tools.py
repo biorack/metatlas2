@@ -28,8 +28,8 @@ logger = lcf.get_logger("standards_annotation_tools")
 
 STANDARD_CE_LABELS = ("CE102040", "CE205060")
 
-DEFAULT_ATLAS_TAG = "EMA-all"
-EMA_PROD_TAG = "EMA-prod"
+DEFAULT_ATLAS_TAG = "EMA"
+PROD_TAG = "production"
 
 
 def split_tags(value: Any) -> list[str]:
@@ -44,20 +44,26 @@ def split_tags(value: Any) -> list[str]:
     return tags
 
 
-def normalize_input_tags(value: Any) -> str:
-    """Normalize an input-CSV ``tags`` cell; a blank cell becomes ``EMA-all``."""
-    return ";".join(split_tags(value)) or DEFAULT_ATLAS_TAG
+def normalize_input_tags(value: Any, default_tag: bool = True) -> str:
+    """Normalize an input-CSV ``tags`` cell into the row's stored tags.
+
+    The default tag (``EMA``) comes first unless ``default_tag`` is false,
+    followed by the cell's tags; de-duplicated, joined with ``;``.
+    """
+    return ";".join(split_tags(";".join(
+        ([DEFAULT_ATLAS_TAG] if default_tag else []) + split_tags(value)
+    )))
 
 
-def final_peak_tags(input_tags: Any, ema_prod: bool = False) -> str:
+def final_peak_tags(input_tags: Any, prod: bool = False) -> str:
     """Return the atlas tags of a selected peak.
 
-    The input-CSV tags, plus ``EMA-all`` (always), plus ``EMA-prod`` when the
-    analyst flagged the peak in the GUI; de-duplicated, joined with ``;``.
+    The stored row tags (see :func:`normalize_input_tags`), plus ``production``
+    when the analyst ticked **prod** in the GUI; de-duplicated, joined with ``;``.
     """
     tags = split_tags(input_tags)
-    extra = [DEFAULT_ATLAS_TAG] + ([EMA_PROD_TAG] if ema_prod else [])
-    tags += [tag for tag in extra if tag not in tags]
+    if prod and PROD_TAG not in tags:
+        tags.append(PROD_TAG)
     return ";".join(tags)
 
 
@@ -167,7 +173,9 @@ def _find_h5_files_for_row(
 def build_standards_lcmsrun_table(
     config: dict[str, Any],
     raw_data_root: str | None = None,
-    output_dir: str | None = None
+    output_dir: str | None = None,
+    *,
+    default_tag: bool = True,
 ) -> pd.DataFrame:
     """Build the expanded compound x file x adduct table.
 
@@ -184,6 +192,7 @@ def build_standards_lcmsrun_table(
         config:        Parsed config dict from
                        :func:`metatlas2.shared_tools.load_tools.load_standards_config`.
         raw_data_root: Optional override for the raw data root directory.
+        default_tag:   Add the default ``EMA`` tag to every row's tags.
 
     Returns:
         DataFrame with one row per ``(compound, file, adduct)`` and columns:
@@ -206,11 +215,11 @@ def build_standards_lcmsrun_table(
     logger.info(
         f"Loaded {len(input_df)} compounds from {project['standards_input_file']}"
     )
-    # Per-row atlas tags (blank -> EMA-all) and chemical source
-    input_df["tags"] = (
-        input_df["tags"].map(normalize_input_tags) if "tags" in input_df.columns
-        else DEFAULT_ATLAS_TAG
-    )
+    # Per-row atlas tags (default EMA tag + input tags) and chemical source
+    input_df["tags"] = [
+        normalize_input_tags(value, default_tag)
+        for value in (input_df["tags"] if "tags" in input_df.columns else [""] * len(input_df))
+    ]
     input_df["chem_source"] = (
         input_df["chem_source"].map(lambda v: str(v).strip()) if "chem_source" in input_df.columns
         else ""
@@ -375,7 +384,7 @@ def build_standards_lcmsrun_table(
                 "filename":              _filename,
                 "file_type":             str(row.get("file_type", "")),
                 "annotation_notes":      str(row.get("annotation_notes", "")),
-                "tags":                  str(row.get("tags", DEFAULT_ATLAS_TAG)),
+                "tags":                  str(row.get("tags", "")),
                 "chem_source":           str(row.get("chem_source", "")),
                 "collision_energy_label": ce_label,
             })
@@ -861,6 +870,8 @@ def run_standards_extraction(
     config: dict[str, Any],
     raw_data_root: str | None = None,
     db_path: str | None = None,
+    *,
+    default_tag: bool = True,
 ) -> "wfo.StandardsAnnotationData":
     """Orchestrate the full standards annotation data extraction.
 
@@ -892,7 +903,9 @@ def run_standards_extraction(
         load_injbl_ms1,
     )
 
-    expanded_table = build_standards_lcmsrun_table(config, raw_data_root, output_dir=os.path.dirname(db_path))
+    expanded_table = build_standards_lcmsrun_table(
+        config, raw_data_root, output_dir=os.path.dirname(db_path), default_tag=default_tag
+    )
     logger.info(
         f"Running extraction on {len(expanded_table)} compound x adduct x file rows"
     )

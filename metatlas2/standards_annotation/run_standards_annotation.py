@@ -9,7 +9,7 @@ from pathlib import Path
 import metatlas2.shared_tools.logging_config as lcf
 
 
-def run_standards_annotation(config_path: str) -> None:
+def run_standards_annotation(config_path: str, default_tag: bool = True) -> None:
     """Main entrypoint for the standards-annotation workflow.
 
     1. Loads the config YAML.
@@ -21,6 +21,8 @@ def run_standards_annotation(config_path: str) -> None:
     Args:
         config_path: Absolute or relative path to the standards-annotation
                      YAML config file.
+        default_tag: Add the default ``EMA`` atlas tag to every peak
+                     (``--no-default-tag`` turns this off).
     """
     from metatlas2.shared_tools.load_tools import load_standards_config
     from metatlas2.standards_annotation.standards_annotation_db import (
@@ -74,7 +76,9 @@ def run_standards_annotation(config_path: str) -> None:
         logger.info(f"Creating project DB for standards annotation run '{run_name}'...")
         create_project_db(db_path)
         logger.info("Running data extraction...")
-        data = run_standards_extraction(config, raw_data_root, db_path)
+        if not default_tag:
+            logger.info("--no-default-tag: peaks get only their input-CSV tags (no EMA tag).")
+        data = run_standards_extraction(config, raw_data_root, db_path, default_tag=default_tag)
         logger.info("Data extraction complete.")
 
         nb_path = generate_standards_annotation_notebook(
@@ -97,5 +101,10 @@ if __name__ == "__main__":
         required=True,
         help="Path to the standards_annotation YAML config file.",
     )
+    parser.add_argument(
+        "--no-default-tag",
+        action="store_true",
+        help="Do not add the default 'EMA' atlas tag to every peak.",
+    )
     args = parser.parse_args()
-    run_standards_annotation(args.config_path)
+    run_standards_annotation(args.config_path, default_tag=not args.no_default_tag)

@@ -1549,7 +1549,7 @@ def build_standards_annotation_gui(
     def _build_peak_rows(
         slot: int, pol: str, options: list[dict], checked: list[str], ema_prod: dict,
     ) -> list[html.Div]:
-        """One row per option: the peak checkbox, plus a right-aligned EMA-prod
+        """One row per option: the peak checkbox, plus a right-aligned prod
         toggle for real peaks. The toggle is enabled only while the peak is
         checked, and is on by default (a checked peak with no recorded choice)."""
         rows = []
@@ -1566,7 +1566,7 @@ def build_standards_annotation_gui(
             if not value.startswith(_NO_GOOD_PREFIX):
                 children.append(dcc.Checklist(
                     id={"type": "sa-emaprod-cb", "slot": slot, "pol": pol, "uid": value},
-                    options=[{"label": sat.EMA_PROD_TAG, "value": value,
+                    options=[{"label": "prod", "value": value,
                               "disabled": read_only or not is_checked}],
                     value=[value] if is_checked and ema_prod.get(value, True) else [],
                     className="sa-emaprod",
@@ -1679,7 +1679,7 @@ def build_standards_annotation_gui(
         for value in values:
             checked_dict[value] = value in checked
         session["checked_peaks"] = checked_dict
-        # Unchecking a peak forgets its EMA-prod choice (re-checking defaults it to on)
+        # Unchecking a peak forgets its prod choice (re-checking defaults it to on)
         ema_prod = dict(session.get("ema_prod") or {})
         for value in values - checked:
             ema_prod.pop(value, None)
@@ -1739,7 +1739,7 @@ def build_standards_annotation_gui(
             return update_neg_checked
         _make_neg_checklist_cb(_slot)
 
-    # Per-slot EMA-prod toggles (only for checked peaks; on by default)
+    # Per-slot prod toggles (only for checked peaks; on by default)
     for _slot in range(MAX_CHROMS):
         def _make_ema_prod_cb(slot):
             @app.callback(
@@ -2002,7 +2002,7 @@ def build_standards_annotation_gui(
         checked_keys_dict = session.get("checked_peaks") or {}
         checked_list = [k for k, v in checked_keys_dict.items() if v]
         notes_by_chrom = session.get("analyst_notes_by_chrom", {})
-        # EMA-prod is on for a checked peak unless the analyst turned it off
+        # prod is on for a checked peak unless the analyst turned it off
         ema_choices = session.get("ema_prod") or {}
         ema_prod = {k for k in checked_list if ema_choices.get(k, True)}
         return name, checked_list, notes_by_chrom, ema_prod
