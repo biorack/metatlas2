@@ -1017,7 +1017,7 @@ def load_standards_config(config_path: str) -> dict[str, Any]:
         )
     if "tags" in config:
         raise ValueError(
-            "TAGS is no longer supported; add a 'tags' column (';'-separated, blank = EMA-all) "
+            "TAGS is no longer supported; add a 'tags' column (';'-separated) "
             "to the standards input CSV instead."
         )
 
