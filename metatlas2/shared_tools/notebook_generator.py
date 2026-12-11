@@ -4,6 +4,7 @@ from pathlib import Path
 
 import metatlas2.shared_tools.logging_config as lcf
 import metatlas2.shared_tools.file_and_project_format as fpf
+import metatlas2.shared_tools.load_tools as ldt
 logger = lcf.get_logger('notebook_generator')
 
 #### Manual curation GUI notebook generator
@@ -149,7 +150,7 @@ def _make_params_cell(run_params: dict, auto_id_obj: "AutoIdentification") -> nb
     return nbformat.v4.new_code_cell(src)
 
 def _make_header_cell(run_params: dict) -> nbformat.NotebookNode:
-    tags = ", ".join(run_params.get("atlas_tags", []))
+    tags = ldt.format_atlas_tags(run_params.get("atlas_tags"))
     text = f"# **`{run_params['project_name']}`**  \n"
     if tags:
         text += f"Input atlas tags: `{tags}`  \n"

@@ -14,8 +14,8 @@ The script can be run directly (`run` subcommand) or submitted as a Slurm batch 
 
 Complete the one-time environment setup described in [initial_setup.md](initial_setup.md) before running this workflow. If you are running **outside NERSC**, follow [portable_laptop.md](portable_laptop.md) (Docker) or [portable_hpc.md](portable_hpc.md) (Dori and other HPC, Apptainer) instead. Additionally:
 
-- The main metatlas database contains the compounds referenced by the master atlas sheet. New compounds still need to be added with `metatlas2.sh add-compounds` (see [add_compounds_to_db.md](add_compounds_to_db.md)); analysis atlas records are generated from the shared Google Sheet when the project is set up.
-- Each `ATLAS` section must specify exactly one selector: `tags` to use matching rows from the shared master atlas Google Sheet, or `uid` to reuse an atlas already in the main database. Tag-based configs need sheet access and configured service-account credentials, so they only work on NERSC; off NERSC (portable mode) a config with `tags` stops with an error. UID-based configs work everywhere.
+- The main metatlas database contains the compounds referenced by the centralized atlas sheet. New compounds still need to be added with `metatlas2.sh add-compounds` (see [add_compounds_to_db.md](add_compounds_to_db.md)); analysis atlas records are generated from the shared Google Sheet when the project is set up.
+- Each `ATLAS` section must specify exactly one selector: `tags` to use matching rows from the shared centralized atlas Google Sheet, or `uid` to reuse an atlas already in the main database. Tag-based configs need sheet access and configured service-account credentials, so they only work on NERSC; off NERSC (portable mode) a config with `tags` stops with an error. UID-based configs work everywhere.
 - LCMS run data files in `.h5` format are present at the expected path under `$METATLAS_DATA_DIR/raw_data/<owner>/<project_name>/`. See [Raw data file placement](#raw-data-file-placement) below. Note: you may want to check first that there were no failed file conversions - in the raw data directory for your project, there should be equal numbers of .raw, .h5, and .mzML files and no files with the suffix .failed or .progress.
 - For tag selectors, the configured tags must select at least one row for each chromatography/polarity combination. Project setup filters the sheet, creates or reuses a normal atlas record in the main database, and saves the selected tags and resulting UID in the project config snapshot. For UID selectors, setup verifies that the atlas exists and matches the configured chromatography, polarity, and category. Downstream workflow stages use the resolved UID, so later sheet edits do not change an existing project.
 
@@ -180,7 +180,7 @@ GUI:
 RT_ALIGNMENT:
   <CHROMATOGRAPHY>:
     ATLAS:
-      tags: [<qc_tag>, <optional_second_tag>] # or: uid: <existing_qc_atlas_uid>
+      tags: [<qc_tag>, <optional_second_tag>] # all tags required; [[<tag_a>], [<tag_b>]] for either; blank for every row; or: uid: <existing_qc_atlas_uid>
       polarity: <POS_or_NEG>
     PARAMS:
       ...
@@ -191,14 +191,21 @@ TARGETED_ANALYSES:
       <ATLAS_CATEGORY>:          # ISTD, REF or QC
         <ATLAS_NAME>:
           ATLAS:
-            tags: [<tag>, <optional_second_tag>] # or: uid: <existing_atlas_uid>
+            tags: [<tag>, <optional_second_tag>] # all tags required; [[<tag_a>], [<tag_b>]] for either; blank for every row; or: uid: <existing_atlas_uid>
           PARAMS:
             ...
 ```
 
 > **Note:** The `TARGETED_ANALYSES` section uses a **four-level hierarchy**: chromatography → polarity → atlas category → atlas name. The atlas category must be `ISTD`, `REF` or `QC` (case-insensitive); any other value is an error. The atlas name (e.g. `EMA`, `ISTDsEtc`) is free text and allows multiple named variants of the same category to coexist (e.g. different filtering parameters for the same atlas, or multiple reference atlases such as `REF/EMA` and `REF/NLDM`). The `--analysis-subset` flag uses the format `CHROM-POL-CATEGORY-NAME` (e.g. `HILIC-POS-ISTD-ISTDsEtc`; `HILIC` and `HILICZ` are both accepted).
 
-Each `ATLAS` mapping must contain exactly one of `tags` or `uid`. Atlas tag selectors use exact tokens. If more than one tag is listed, rows matching **any** listed tag are selected (OR semantics); the configured chromatography and polarity further restrict the selection. For RT alignment, polarity is specified explicitly under `RT_ALIGNMENT.<CHROMATOGRAPHY>.ATLAS`. Setup records the selected tag(s) and resolved atlas UID in the project config snapshot. The curation notebook displays tags when used and always displays the input UID.
+Each `ATLAS` mapping must contain exactly one of `tags` or `uid`. Atlas tag selectors use exact tokens, and the configured chromatography and polarity further restrict the selection:
+
+- **One tag or a flat list (AND):** `tags: [EMA, production]` selects only rows that have **every** listed tag (here, EMA compounds also tagged production).
+- **A list of lists (OR):** `tags: [[ProtAA], [COCONUT]]` selects rows matching **any one** inner list. Each inner list is itself AND, so `tags: [[EMA, production], [ProtAA]]` selects rows with both EMA and production, plus all ProtAA rows. A row that matches more than one list is included once.
+
+- **Blank (every row):** `tags:` with no value (or `tags: []`) selects every row of the centralized atlas sheet for the configured chromatography and polarity, with no tag filter. The project config snapshot records this as `tags: ["*"]`; `"*"` can also be written directly but cannot be combined with other tags.
+
+Do not mix bare tags and lists at the same level (e.g. `[EMA, [ProtAA]]` is an error). For RT alignment, polarity is specified explicitly under `RT_ALIGNMENT.<CHROMATOGRAPHY>.ATLAS`. Setup records the selected tag(s) and resolved atlas UID in the project config snapshot. The curation notebook displays tags when used and always displays the input UID.
 
 ---
 
@@ -229,7 +236,7 @@ Each `ATLAS` mapping must contain exactly one of `tags` or `uid`. Atlas tag sele
 
 ### `RT_ALIGNMENT` section
 
-One entry per chromatographic method. The tag selector must identify the QC compounds from the master atlas sheet, and polarity is required.
+One entry per chromatographic method. The tag selector must identify the QC compounds from the centralized atlas sheet, and polarity is required.
 
 ```yaml
 RT_ALIGNMENT:
@@ -280,7 +287,7 @@ RT_ALIGNMENT:
 
 ### `TARGETED_ANALYSES` section
 
-One entry per `CHROMATOGRAPHY / POLARITY / ATLAS_CATEGORY / ATLAS_NAME` combination. Under `ATLAS`, specify exactly one of `tags` or `uid`. Tags select corresponding compounds from the master atlas sheet; the resulting atlas is saved to the main database and referenced by UID downstream. A UID selects an existing main-database atlas directly.
+One entry per `CHROMATOGRAPHY / POLARITY / ATLAS_CATEGORY / ATLAS_NAME` combination. Under `ATLAS`, specify exactly one of `tags` or `uid`. Tags select corresponding compounds from the centralized atlas sheet; the resulting atlas is saved to the main database and referenced by UID downstream. A UID selects an existing main-database atlas directly.
 
 ```yaml
 TARGETED_ANALYSES:
@@ -434,7 +441,7 @@ The category names used in `include_lcmsruns` and `exclude_lcmsruns` are case-in
 # 1. Add the compounds you're trying to identify to the database, if necessary (usually not used unless new reference standards are curated)
 metatlas2.sh add-compounds --input_csv compounds.csv
 
-# 2. For tag selectors, confirm the tags select the intended rows in the shared master sheet.
+# 2. For tag selectors, confirm the tags select the intended rows in the shared centralized sheet.
 #    For a custom atlas, first add it with `metatlas2.sh add-atlases` and set `ATLAS.uid`.
 
 # 3. Run the full pre-curation workflow
