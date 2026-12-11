@@ -3,12 +3,14 @@ from __future__ import annotations
 import pandas as pd
 import numpy as np
 import os
+import pickle
 import sys
 from tqdm.auto import tqdm
 import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
+import metatlas2.shared_tools.pytables_guard  # noqa: F401  (must run before any HDF5 is read)
 import metatlas2.shared_tools.file_and_project_format as fpf
 import metatlas2.shared_tools.logging_config as lcf
 import metatlas2.shared_tools.load_tools as ldt
@@ -38,6 +40,14 @@ def _load_h5_table(file_path, key, columns=None, mz_bounds=None):
         df = pd.read_hdf(file_path, key=read_key, columns=columns)
     except (KeyError, ValueError, OSError) as exc:
         logger.warning(f"Could not read key {read_key} from {file_path}: {exc}")
+        return pd.DataFrame()
+    except pickle.UnpicklingError as exc:
+        # Raised by pytables_guard when the file holds pickled Python objects,
+        # which metatlas2's own HDF5 files never contain.
+        logger.warning(
+            f"Refusing to read key {read_key} from {file_path}: it contains pickled "
+            f"Python objects (possible crafted file): {exc}"
+        )
         return pd.DataFrame()
     if df.empty:
         return df
