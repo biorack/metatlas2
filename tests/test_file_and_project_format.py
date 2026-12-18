@@ -6,6 +6,8 @@ Tested functions
 ----------------
 * :func:`normalize_chromatography`
 * :func:`canonical_chromatography`
+* :func:`atlas_chromatography`
+* :func:`atlas_polarity`
 * :func:`parse_file_name`
 * :func:`parse_project_name`
 * :func:`get_project_chromatography`
@@ -20,6 +22,8 @@ from __future__ import annotations
 import pytest
 
 from metatlas2.shared_tools.file_and_project_format import (
+    atlas_chromatography,
+    atlas_polarity,
     canonical_chromatography,
     get_file_parts,
     get_project_chromatography,
@@ -50,6 +54,39 @@ _SANDBOX_PROJECT = "20260101_JGI_XX_000000_SANDBOX_test_EXP000_HILICZ_TESTXXXX"
 
 # C18-EP project name
 _C18_PROJECT = "20260805_EB_MdR_109570-002_WaveStab6_20260724-20260731_EXP120A_C18-EP_USDAY99655"
+
+
+# ===========================================================================
+# atlas_chromatography / atlas_polarity (centralized-atlas controlled vocabulary)
+# ===========================================================================
+
+class TestAtlasVocabulary:
+    """Strict controlled vocabulary for rows written to the centralized atlas."""
+
+    @pytest.mark.parametrize("value,expected", [
+        ("HILICZ", "HILIC"), ("hilicz", "HILIC"), ("HILIC", "HILIC"), (" hilic ", "HILIC"),
+        ("C18", "C18"), ("c18", "C18"), ("C18-EP", "C18"), ("C18EP", "C18"),
+        ("LIPID", "LIPID"), ("lipid", "LIPID"),
+    ])
+    def test_chromatography_aliases_resolved(self, value, expected):
+        assert atlas_chromatography(value) == expected
+
+    @pytest.mark.parametrize("value", ["", None, "RPLC", "HILIC-Z", "C8"])
+    def test_chromatography_outside_vocabulary_rejected(self, value):
+        with pytest.raises(ValueError, match="Chromatography"):
+            atlas_chromatography(value)
+
+    @pytest.mark.parametrize("value,expected", [
+        ("POS", "positive"), ("pos", "positive"), ("positive", "positive"), ("Positive", "positive"),
+        ("NEG", "negative"), ("neg", "negative"), (" negative ", "negative"), ("NEGATIVE", "negative"),
+    ])
+    def test_polarity_aliases_resolved(self, value, expected):
+        assert atlas_polarity(value) == expected
+
+    @pytest.mark.parametrize("value", ["", None, "FPS", "both", "+"])
+    def test_polarity_outside_vocabulary_rejected(self, value):
+        with pytest.raises(ValueError, match="Polarity"):
+            atlas_polarity(value)
 
 
 # ===========================================================================
