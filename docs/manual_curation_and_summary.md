@@ -196,8 +196,15 @@ Run the Summary cell after the GUI cell has finished executing. The Summary cell
 1. Checks `DB_ERR` — if any compound curation data failed to save during the GUI session, the summary is aborted immediately with an error message listing the affected compounds.
 2. Creates a post-curation (`MANUALLY_CURATED`) atlas from the analyst's accepted identifications.
 3. Runs all summary export functions (described below).
-4. Optionally uploads outputs to Google Drive (if `upload_to_gdrive: true` in the config).
+4. Optionally uploads outputs to Google Drive (if `upload_to_gdrive: true` in the config). For JGI projects the cell then shows the Jira release template (chromatography, analysis, polarity and Drive link). The same text, for every owner, is in the **Release note** column of the analysis's row in the "Metabolomics_Tracking" sheet.
 5. Changes group ownership of the project output folder to the shared `metatlas` group.
+
+The GUI cell and the Summary cell record their outcome on the progress tracker:
+
+- **Curation** is marked done after **Save & exit**, or failed if `DB_ERR` is non-empty.
+- **Summary** and **Upload** are marked done or failed. Upload is `na` when `upload_to_gdrive` is off.
+
+See [progress_tracking.md](progress_tracking.md).
 
 All summary files are written to the analysis results output directory: `TGA<M>/<CHROM>-<POL>-<ATLAS_NAME>/`.
 

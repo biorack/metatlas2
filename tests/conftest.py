@@ -24,6 +24,15 @@ import tables
 
 from metatlas2.shared_tools.workflow_objects import Atlas, CompoundMZRT, ExperimentalData, LCMSRun
 
+@pytest.fixture(autouse=True)
+def _progress_events_in_tmp(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keep pipeline progress events (metatlas2.progress) out of the real data folder."""
+    progress_dir = tmp_path_factory.mktemp("progress")
+    monkeypatch.setenv("METATLAS2_PROGRESS_DIR", str(progress_dir))
+    monkeypatch.delenv("METATLAS2_PROGRESS", raising=False)
+    return progress_dir
+
+
 def _uid() -> str:
     return str(uuid.uuid4())
 

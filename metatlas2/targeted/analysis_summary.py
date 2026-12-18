@@ -27,7 +27,6 @@ from matplotlib.patches import Rectangle
 
 import metatlas2.shared_tools.database_interact as dbi
 import metatlas2.shared_tools.file_and_project_format as fpf
-import metatlas2.shared_tools.gdrive_upload as gdu
 import metatlas2.shared_tools.lcmsruns_tools as lrt
 import metatlas2.shared_tools.logging_config as lcf
 import metatlas2.targeted.parquet_interact as pqi
@@ -126,15 +125,19 @@ def run_all_summaries(
         dest_dir.mkdir(parents=True, exist_ok=True)
         shutil.move(file, dest_dir / Path(file).name)
 
-    gdrive_upload = False
-    if summary_obj.override_parameters.get("upload_to_gdrive") is not None:
-        gdrive_upload = summary_obj.override_parameters["upload_to_gdrive"]
-    elif summary_obj.ta.params.get("upload_to_gdrive") is not None:
-        gdrive_upload = summary_obj.ta.params["upload_to_gdrive"]
 
-    if gdrive_upload:
-        logger.info("Uploading outputs to Google Drive...")
-        gdu.copy_outputs_to_google_drive(summary_obj, "ANALYSIS_SUMMARY", overwrite=overwrite)
+def gdrive_upload_requested(summary_obj: "AnalysisSummary") -> bool:
+    """Whether the summary outputs should be uploaded to Google Drive.
+
+    The notebook's override parameters win over the analysis PARAMS; default False.
+    The upload itself runs in ``workflows.run_analysis_summary`` after
+    :func:`run_all_summaries`, so it is tracked as its own step.
+    """
+    if summary_obj.override_parameters.get("upload_to_gdrive") is not None:
+        return bool(summary_obj.override_parameters["upload_to_gdrive"])
+    if summary_obj.ta.params.get("upload_to_gdrive") is not None:
+        return bool(summary_obj.ta.params["upload_to_gdrive"])
+    return False
 
 
 def export_filenames_with_metadata(

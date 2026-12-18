@@ -16,6 +16,7 @@ import dash
 from dash import ALL, ctx, dcc, html, Input, Output, State
 import dash_bootstrap_components as dbc
 
+import metatlas2.progress as progress
 import metatlas2.shared_tools.file_and_project_format as fpf
 import metatlas2.shared_tools.gui_style as gui_style
 import metatlas2.shared_tools.logging_config as lcf
@@ -145,6 +146,11 @@ def build_standards_annotation_gui(
         logger.info(f"Viewing frozen annotation run {run_id} read-only; changes will not be saved.")
     else:
         logger.info(f"Editing draft annotation run {run_id}.")
+        project_cfg = (cfg if isinstance(cfg, dict) else data.config or {}).get("project") or {}
+        run_name = project_cfg.get("standards_run_name")
+        if run_name:
+            progress.record("standards", run_name, "annotation", progress.IN_PROGRESS,
+                            detail=f"annotation run {run_id} opened in the GUI", annotation_run_id=run_id)
     gui_cfg = cfg.get("gui", {})
     lcmsruns_color_map = gui_cfg.get("gui_lcmsruns_colors", {})
     MAX_CE = 2

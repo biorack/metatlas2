@@ -23,6 +23,10 @@
 #   metatlas2.sh [--image TAG] [--dev] untargeted status [--print_recent N] [--direct_input P1,P2]
 #   metatlas2.sh [--image TAG] [--dev] untargeted mirror-raw --mode {hard|soft} --direct_input P1,P2
 #   metatlas2.sh [--image TAG] [--dev] untargeted write-config FILE
+#   metatlas2.sh [--image TAG] [--dev] progress sync [--dry-run] [--all]                 (NERSC only)
+#   metatlas2.sh [--image TAG] [--dev] progress setup-sheet [--spreadsheet-id ID]        (NERSC only)
+#   metatlas2.sh [--image TAG] [--dev] progress set-type {custom|standard} --project P --rta N --tga M [--polarity X --atlas Y]  (NERSC only)
+#   metatlas2.sh [--image TAG] [--dev] progress show UNIT                                (NERSC only)
 #   metatlas2.sh [--image TAG] --sandbox                                   (Docker only)
 #
 #   Wrapper flags (--image, --dev, --sandbox, --skip-db-update, --port) may appear
@@ -256,6 +260,10 @@ fi
 if [[ "${SUBCOMMAND}" == "update-tags" && "${PORTABLE}" == "true" ]]; then
     die "Error: 'update-tags' edits the centralized atlas sheet, which is only available on NERSC."
 fi
+if [[ "${SUBCOMMAND}" == "progress" && "${PORTABLE}" == "true" ]]; then
+    die "Error: 'progress' reads the NERSC progress events and writes the Metabolomics Tracking sheet;" \
+        "it is only available on NERSC (see docs/progress_tracking.md)."
+fi
 
 # Dev mode prepends the repo to PYTHONPATH
 PYTHONPATH_VALUE="/app"
@@ -410,6 +418,10 @@ if [[ "${RUNTIME}" == "shifter" ]]; then
         "--env=JUPYTERHUB_SERVICE_PREFIX=${JUPYTERHUB_SERVICE_PREFIX:-/}"
         "--env=PYTHONPATH=${PYTHONPATH_VALUE}"
     )
+    # Progress-tracking overrides (see docs/progress_tracking.md), passed on only when set.
+    for _var in METATLAS2_PROGRESS METATLAS2_PROGRESS_DIR METATLAS2_PROGRESS_SHEET_ID; do
+        if [[ -n "${!_var:-}" ]]; then SHIFTER_ARGS+=("--env=${_var}=${!_var}"); fi
+    done
     [[ "${DEV_MODE}" == "true" && "${SUBCOMMAND}" != "update-tags" ]] && echo "Dev mode enabled: using local repo scripts at ${REPO_DIR}/scripts"
 
     if [[ "${IMAGE_TAG}" != "latest" && "${SUBCOMMAND}" != "update-tags" ]]; then
@@ -659,6 +671,11 @@ case "${SUBCOMMAND}" in
 
     update-tags)  # Shifter only (portable mode rejected above)
         run_in_container /app/.venv/bin/python -m metatlas2.shared_tools.update_tags \
+            ${SUB_ARGS[@]+"${SUB_ARGS[@]}"}
+        ;;
+
+    progress)  # Shifter only (portable mode rejected above)
+        run_in_container /app/.venv/bin/python -m metatlas2.progress.run_progress \
             ${SUB_ARGS[@]+"${SUB_ARGS[@]}"}
         ;;
 

@@ -254,7 +254,7 @@ def mzmine_outputs_complete(task: PolarityTask) -> bool:
 
 def update_mzmine_status(ctx: RunContext) -> None:
     """Step 2: mark finished MZmine jobs complete (with counts + filtering) or errored."""
-    logger.info("Step 2/7: Checking and updating status of MZmine jobs in LIMS...")
+    logger.info("Step 2/8: Checking and updating status of MZmine jobs in LIMS...")
     df = ctx.get_tasks()
     if ctx.direct_input is None and not df.empty:
         df = subset_df_by_status(df, "mzmine", [TaskStatus.INITIATION, TaskStatus.RUNNING, TaskStatus.ERROR])
@@ -319,6 +319,7 @@ def update_mzmine_status(ctx: RunContext) -> None:
                         f"{reason}. Changing to ['09 error'].", 1))
                     df[col] = df[col].astype(object)
                     df.loc[i, col] = TaskStatus.ERROR.value
+                    ctx.note_progress(project, "mzmine", polarity, f"MZmine job failed: {reason}")
                     index_list.append(i)
     if index_list:
         logger.info(tab_print(f"Updating statuses in LIMS table for {len(set(index_list))} projects...", 1))
@@ -400,7 +401,7 @@ def submit_mzmine_jobs(ctx: RunContext, new_projects: pd.DataFrame | None = None
     pipeline queued before and that have retries left. Anything else needs
     ``--direct_input``.
     """
-    logger.info("Step 3/7: Submitting new MZmine jobs...")
+    logger.info("Step 3/8: Submitting new MZmine jobs...")
     mzmine_cfg = ctx.config["mzmine"]
     df = ctx.get_tasks()
     if df.empty:
@@ -447,6 +448,7 @@ def submit_mzmine_jobs(ctx: RunContext, new_projects: pd.DataFrame | None = None
                         f"Warning! No raw data files for {polarity} mode. Setting status to '12 not relevant'", 2))
                     df.loc[i, col] = TaskStatus.NOT_RELEVANT.value
                     df.loc[i, status_column("fbmn", polarity)] = TaskStatus.NOT_RELEVANT.value
+                    ctx.note_progress(project, "mzmine", polarity, f"no raw data files for {polarity} mode")
                     index_list.append(i)
                     continue
                 if ctx.direct_input is None:

@@ -6,6 +6,7 @@ import os
 import shutil
 from pathlib import Path
 
+import metatlas2.progress as progress
 import metatlas2.shared_tools.logging_config as lcf
 
 
@@ -54,12 +55,15 @@ def run_standards_annotation(config_path: str, default_tag: bool = True) -> None
     log_dir.mkdir(parents=True, exist_ok=True)
     log_file = str(log_dir / "standards_annotation.log")
 
-    with lcf.temporary_logging(
-        log_level=logging.INFO,
-        log_file=log_file,
-        log_to_stdout=True,
-        reconfigure_existing=False,
-    ):
+    # Recorded only once the new output folder exists, so rerunning an existing
+    # standards_run_name (FileExistsError above) never marks that run as failed.
+    with progress.step("standards", config["project"]["standards_run_name"], "setup") as setup_step, \
+            lcf.temporary_logging(
+                log_level=logging.INFO,
+                log_file=log_file,
+                log_to_stdout=True,
+                reconfigure_existing=False,
+            ):
         logger = lcf.get_logger("run_standards_annotation")
         logger.info(f"Standards annotation workflow starting for config: {config_path}")
         logger.info(f"Output root: {output_root}")
@@ -80,6 +84,7 @@ def run_standards_annotation(config_path: str, default_tag: bool = True) -> None
             logger.info("--no-default-tag: peaks get only their input-CSV tags (no EMA tag).")
         data = run_standards_extraction(config, raw_data_root, db_path, default_tag=default_tag)
         logger.info("Data extraction complete.")
+        setup_step.detail, setup_step.status = _setup_outcome(data)
 
         nb_path = generate_standards_annotation_notebook(
             data=data,
@@ -91,6 +96,23 @@ def run_standards_annotation(config_path: str, default_tag: bool = True) -> None
         logger.info("Standards annotation setup complete.")
         logger.info(f"Notebook generated at: {nb_path}")
         logger.info("Open the notebook in JupyterHub to launch the annotation GUI.")
+
+def _setup_outcome(data) -> tuple[str, str]:
+    """Progress detail and status of an extraction: failed if no group produced data."""
+    table = getattr(data, "expanded_table", None)
+    counts = []
+    if table is not None and not table.empty:
+        if "compound_name" in table.columns:
+            counts.append(f"{table['compound_name'].nunique()} compounds")
+        if "file_path" in table.columns:
+            counts.append(f"{table['file_path'].nunique()} files")
+    failures = list(getattr(data, "extraction_failures", []) or [])
+    detail = ", ".join(counts) or "no compounds extracted"
+    if failures:
+        detail += "; " + "; ".join(failures)
+    no_data = bool(getattr(getattr(data, "ms1_df", None), "empty", False))
+    return detail, progress.FAILED if no_data else progress.DONE
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(

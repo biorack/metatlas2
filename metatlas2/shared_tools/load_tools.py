@@ -593,6 +593,7 @@ def _build_metatlas2_config(
     general_config: dict[str, Any] = dict(_general_raw)
     _mw = general_config.get('max_workers')
     general_config['max_workers'] = int(_mw) if _mw is not None else None
+    general_config['custom_analysis'] = _parse_custom_analysis(general_config.get('custom_analysis'))
 
     return Metatlas2Config(
         general_config=general_config,
@@ -600,6 +601,20 @@ def _build_metatlas2_config(
         targeted_analyses=targeted_analyses,
         gui_config=gui_config,
     )
+
+
+def _parse_custom_analysis(value: Any) -> bool:
+    """``GENERAL.custom_analysis``: true marks the run as a custom analysis (progress tracking)."""
+    if value is None or value == "":
+        return False
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("true", "yes", "1"):
+        return True
+    if text in ("false", "no", "0"):
+        return False
+    raise ValueError(f"GENERAL.custom_analysis must be true or false, got {value!r}")
 
 
 def normalize_atlas_selector(

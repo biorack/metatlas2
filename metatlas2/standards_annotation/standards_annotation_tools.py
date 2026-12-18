@@ -915,6 +915,7 @@ def run_standards_extraction(
 
     all_ms1_chunks: list[pd.DataFrame] = []
     all_ms2_chunks: list[pd.DataFrame] = []
+    extraction_failures: list[str] = []
 
     # Group by (polarity, chromatography) — one extraction pass per group
     group_cols = ["polarity", "chromatography"]
@@ -932,6 +933,7 @@ def run_standards_extraction(
                 f"No LCMS runs found for polarity={polarity}, "
                 f"chromatography={chromatography}; skipping"
             )
+            extraction_failures.append(f"{polarity} {chromatography}: no LCMS runs found")
             continue
 
         standards_annotation_params = {
@@ -959,6 +961,7 @@ def run_standards_extraction(
                 f"Extraction failed for polarity={polarity}, "
                 f"chromatography={chromatography}: {exc}"
             )
+            extraction_failures.append(f"{polarity} {chromatography}: extraction failed ({type(exc).__name__}: {exc})")
             continue
 
         ms1 = sa_auto_id_obj.experimental_data.ms1_df
@@ -993,6 +996,7 @@ def run_standards_extraction(
         expanded_table=expanded_table,
         config=config,
         project_db_path=db_path,
+        extraction_failures=extraction_failures,
     )
 
     save_extraction_to_db(db_path, data)

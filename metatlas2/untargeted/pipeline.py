@@ -1,12 +1,16 @@
-"""Orchestrates the seven untargeted pipeline steps.
+"""Orchestrates the eight untargeted pipeline steps.
 
 1. Sync            find new projects in LIMS, write MZmine inputs, insert LIMS rows
 2. MZmine_Status   mark finished MZmine jobs complete (+ counts, background filtering)
 3. MZmine_Submit   queue MZmine sbatch jobs (host wrapper submits them)
 4. FBMN_Status     poll GNPS2 for FBMN task status
-5. FBMN_Submit     mirror inputs to GNPS2, submit FBMN (+ Everything Bagel)
-6. FBMN_Download   download FBMN graphml + library hits
-7. Zip_and_Upload  zip outputs and upload to Google Drive
+5. EB_Status       poll GNPS2 for Everything Bagel task status (marker files, not LIMS)
+6. FBMN_Submit     mirror inputs to GNPS2, submit FBMN (+ Everything Bagel)
+7. FBMN_Download   download FBMN graphml + library hits
+8. Zip_and_Upload  zip outputs and upload to Google Drive
+
+Steps also record progress events for the "Metabolomics_Tracking" sheet
+(see :mod:`metatlas2.progress`).
 
 Every run is bracketed by "Successfully started/completed" log lines that the
 warnings/errors email script uses to find the last N runs.
@@ -19,7 +23,12 @@ from typing import Callable
 import metatlas2.shared_tools.logging_config as lcf
 from metatlas2.untargeted.config import STEP_NAMES
 from metatlas2.untargeted.context import RunContext
-from metatlas2.untargeted.fbmn import download_fbmn_results, submit_fbmn_jobs, update_fbmn_status
+from metatlas2.untargeted.fbmn import (
+    download_fbmn_results,
+    submit_fbmn_jobs,
+    update_eb_status,
+    update_fbmn_status,
+)
 from metatlas2.untargeted.mzmine import submit_mzmine_jobs, update_mzmine_status
 from metatlas2.untargeted.packaging import zip_and_upload_untargeted_results
 from metatlas2.untargeted.project_setup import update_new_untargeted_tasks
@@ -30,14 +39,15 @@ logger = lcf.get_logger("untargeted.pipeline")
 SCRIPT_NAME = "run_untargeted_pipeline.py"
 
 _STEP_DESCRIPTIONS = {
-    "Sync": "Step 1/7: Syncing LIMS and NERSC to identify new projects with raw data that are not yet in the "
+    "Sync": "Step 1/8: Syncing LIMS and NERSC to identify new projects with raw data that are not yet in the "
             "untargeted task list...",
-    "MZmine_Status": "Step 2/7: Checking and updating status of MZmine jobs in LIMS...",
-    "MZmine_Submit": "Step 3/7: Submitting new MZmine jobs...",
-    "FBMN_Status": "Step 4/7: Checking and updating status of FBMN jobs in LIMS...",
-    "FBMN_Submit": "Step 5/7: Submitting new FBMN jobs to GNPS2...",
-    "FBMN_Download": "Step 6/7: Checking for completed FBMN jobs and downloading results...",
-    "Zip_and_Upload": "Step 7/7: Zipping up and (optionally) uploading output folders to gdrive...",
+    "MZmine_Status": "Step 2/8: Checking and updating status of MZmine jobs in LIMS...",
+    "MZmine_Submit": "Step 3/8: Submitting new MZmine jobs...",
+    "FBMN_Status": "Step 4/8: Checking and updating status of FBMN jobs in LIMS...",
+    "EB_Status": "Step 5/8: Checking status of Everything Bagel jobs on GNPS2...",
+    "FBMN_Submit": "Step 6/8: Submitting new FBMN jobs to GNPS2...",
+    "FBMN_Download": "Step 7/8: Checking for completed FBMN jobs and downloading results...",
+    "Zip_and_Upload": "Step 8/8: Zipping up and (optionally) uploading output folders to gdrive...",
 }
 
 
@@ -54,7 +64,7 @@ def parse_skip_steps(skip_steps: list[str] | str | None) -> set[str]:
 
 
 def run_untargeted_pipeline(ctx: RunContext, skip_steps: list[str] | str | None = None) -> bool:
-    """Run Steps 1-7 in order.
+    """Run Steps 1-8 in order.
 
     A step that raises is logged with its traceback and the remaining steps
     still run (each step re-reads LIMS, so later steps don't depend on
@@ -79,6 +89,7 @@ def run_untargeted_pipeline(ctx: RunContext, skip_steps: list[str] | str | None 
         ("MZmine_Status", lambda: update_mzmine_status(ctx)),
         ("MZmine_Submit", lambda: submit_mzmine_jobs(ctx, state["new_projects"])),  # type: ignore[arg-type]
         ("FBMN_Status", lambda: update_fbmn_status(ctx)),
+        ("EB_Status", lambda: update_eb_status(ctx)),
         ("FBMN_Submit", lambda: submit_fbmn_jobs(ctx)),
         ("FBMN_Download", lambda: download_fbmn_results(ctx)),
         ("Zip_and_Upload", lambda: zip_and_upload_untargeted_results(ctx)),

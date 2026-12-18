@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 import metatlas2.shared_tools.logging_config as lcf
+from metatlas2.progress.events import DONE, FAILED, NA
 from metatlas2.shared_tools.file_and_project_format import (
     get_name_field,
     parent_dir_num_fields,
@@ -287,13 +288,30 @@ def _write_polarity_inputs(
     return str(task.path("metadata"))
 
 
+def _record_discovered(ctx: RunContext, row: dict[str, Any]) -> None:
+    """Progress events for a project just added to the LIMS task list (the untargeted origin event)."""
+    project = row["parent_dir"]
+    files = [f"{short_polarity(p).upper()}: {row.get(f'num_{short_polarity(p)}_files', 0)} files"
+             for p in POLARITIES if row.get(f"mzmine_{short_polarity(p)}_status") == TaskStatus.INITIATION.value]
+    ctx.progress(project, "discovered", DONE, detail=", ".join(files) or None)
+    for polarity in POLARITIES:
+        short = short_polarity(polarity)
+        status = row.get(f"mzmine_{short}_status")
+        if status == TaskStatus.NOT_RELEVANT.value:
+            for step in ("mzmine", "fbmn", "eb", "gnps2_download"):
+                ctx.progress(project, step, NA, polarity=short.upper(), detail=f"no {polarity} mode files")
+        elif status == TaskStatus.ERROR.value:
+            ctx.progress(project, "mzmine", FAILED, polarity=short.upper(),
+                         detail="could not write the MZmine input files")
+
+
 def update_new_untargeted_tasks(ctx: RunContext) -> pd.DataFrame | None:
     """Step 1: create task directories/inputs for new projects and insert them in LIMS.
 
     Returns:
         DataFrame of the rows inserted into ``untargeted_tasks`` (or None).
     """
-    logger.info("Step 1/7: Syncing LIMS and NERSC to identify new projects with raw data that are not yet "
+    logger.info("Step 1/8: Syncing LIMS and NERSC to identify new projects with raw data that are not yet "
                 "in the untargeted task list...")
     lims_cfg = ctx.config["lims"]
     sel = ctx.config["project_selection"]
@@ -386,6 +404,8 @@ def update_new_untargeted_tasks(ctx: RunContext) -> pd.DataFrame | None:
         logger.info(tab_print(f"Updating LIMS table with {inserted.shape[0]} new projects...", 1))
         ctx.lims.update_table(inserted, ctx.tasks_table, method="insert")
         logger.info(tab_print("LIMS untargeted tasks table update complete.", 2))
+        for row in rows:
+            _record_discovered(ctx, row)
     logger.info(tab_print(
         f"Exported table for {inserted.shape[0]} new projects to pass to MZmine submission function.", 1))
     return inserted

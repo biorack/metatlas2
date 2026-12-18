@@ -272,6 +272,11 @@ class Metatlas2Config:
         val = self.general_config.get('max_workers', None)
         return int(val) if val is not None else None
 
+    @property
+    def custom_analysis(self) -> bool:
+        """Whether this run is a custom analysis (``GENERAL.custom_analysis`` or ``--custom_analysis``)."""
+        return bool(self.general_config.get('custom_analysis', False))
+
     def to_snapshot(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -1172,6 +1177,7 @@ class Project:
     project_name: str = field(default="")
     paths: PathsConfig = field(default_factory=dict)
     lcmsruns: list[LCMSRun] = field(default_factory=list)
+    config: Metatlas2Config | None = field(default=None)  # the snapshot stored for this RTA/TGA
 
     def setup(self, project_name: str, config: Metatlas2Config, paths: PathsConfig, overwrite_existing: bool = False, rt_alignment_number: int | None = None, analysis_number: int | None = None):
 
@@ -1199,9 +1205,10 @@ class Project:
             _validate_existing_atlas_selections(config, existing_config)
 
         logger.info(f"Saving config snapshot to database for RTA{rt_alignment_number}/TGA{analysis_number}...")
+        self.config = existing_config or config
         dbi.save_config_to_db(
             project_db_path=self.paths['project_db_path'],
-            config=existing_config or config,
+            config=self.config,
             rt_alignment_number=rt_alignment_number,
             analysis_number=analysis_number,
             paths=self.paths,
@@ -1421,6 +1428,8 @@ class StandardsAnnotationData:
                        when no InjBl files were found or extraction has not run.
         config:        Parsed config dict.
         project_db_path: Path to the project DuckDB file.
+        extraction_failures: ``"<polarity> <chromatography>: <reason>"`` for each
+                       extraction group that produced no data.
     """
 
     ms1_df: pd.DataFrame = field(default_factory=pd.DataFrame)
@@ -1430,6 +1439,7 @@ class StandardsAnnotationData:
     injbl_ms1_df: pd.DataFrame = field(default_factory=pd.DataFrame)
     config: dict[str, Any] = field(default_factory=dict)
     project_db_path: str = field(default="")
+    extraction_failures: list[str] = field(default_factory=list)
 
 @dataclass
 class AutoIdentification:

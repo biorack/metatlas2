@@ -1,7 +1,8 @@
-"""Step 7: zip completed projects and upload them to Google Drive (rclone)."""
+"""Step 8: zip completed projects and upload them to Google Drive (rclone)."""
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import zipfile
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import metatlas2.shared_tools.logging_config as lcf
+from metatlas2.progress.events import DONE, FAILED, NA
 from metatlas2.shared_tools import gdrive_upload as gdu
 from metatlas2.untargeted.context import RunContext
 from metatlas2.untargeted.feature_filtering import check_peak_height_table
@@ -25,7 +27,8 @@ from metatlas2.untargeted.utils import set_group
 logger = lcf.get_logger("untargeted.packaging")
 
 #: Pipeline bookkeeping files (new in metatlas2) kept out of delivered zips.
-ZIP_EXCLUDED_SUFFIXES = (FILE_SUFFIXES["mzmine_status"], FILE_SUFFIXES["mzmine_queued"])
+ZIP_EXCLUDED_SUFFIXES = (FILE_SUFFIXES["mzmine_status"], FILE_SUFFIXES["mzmine_queued"],
+                         FILE_SUFFIXES["eb_status"])
 
 
 def abridged_project_name(project: str, strip_suffixes: list[str]) -> str | None:
@@ -121,6 +124,17 @@ def upload_to_google_drive(file_path: str | os.PathLike, remote: str, overwrite:
     With ``overwrite=False`` an existing remote file is left alone (returns False).
     With ``overwrite=True`` rclone ``--update`` replaces an older remote copy.
     """
+    return upload_zip_to_google_drive(file_path, remote, overwrite)[0] == "uploaded"
+
+
+def upload_zip_to_google_drive(
+    file_path: str | os.PathLike, remote: str, overwrite: bool = False
+) -> tuple[str, str]:
+    """Like :func:`upload_to_google_drive`, returning ``(outcome, message)``.
+
+    ``outcome`` is ``uploaded``, ``exists`` (left alone because ``overwrite``
+    is False) or ``failed``.
+    """
     file_path = Path(file_path)
     name = file_path.name
     logger.info(tab_print("Uploading zip to Google Drive...", 2))
@@ -129,27 +143,39 @@ def upload_to_google_drive(file_path: str | os.PathLike, remote: str, overwrite:
         if not overwrite and _remote_has_file(remote, name):
             logger.info(tab_print(
                 f"Note: Overwrite is False and Google Drive folder for {name} already exists. Skipping upload...", 2))
-            return False
+            return "exists", f"{name} was already on Google Drive"
         gdu._rclone_copy(file_path, drive, dest, apply_excludes=False, required=True,
                          update=overwrite, ignore_existing=not overwrite)
     except (subprocess.CalledProcessError, FileNotFoundError) as err:
         logger.critical(tab_print(
             f"Warning! Google Drive upload failed with overwrite={overwrite}: {err}", 3))
-        return False
+        return "failed", f"Google Drive upload failed: {err}"
     try:
         if _remote_has_file(remote, name):
             logger.info(tab_print("Google Drive upload confirmed!", 3))
-            return True
+            return "uploaded", f"{name} uploaded to Google Drive"
     except (subprocess.CalledProcessError, FileNotFoundError) as err:
         logger.warning(tab_print(f"Warning! Google Drive upload check failed: {err}", 3))
-        return False
+        return "failed", f"Google Drive upload check failed: {err}"
     logger.warning(tab_print("Warning! Google Drive upload check failed. Upload may not have been successful.", 3))
-    return False
+    return "failed", f"{name} not found on Google Drive after upload"
+
+
+def drive_file_url(remote: str, filename: str) -> str | None:
+    """Browser link of *filename* in the Drive folder *remote*, or None if it cannot be found."""
+    try:
+        entries = json.loads(gdu.rclone_run(["lsjson", "--files-only", remote]))
+        for entry in entries:
+            if entry.get("Name") == filename and entry.get("ID"):
+                return f"https://drive.google.com/file/d/{entry['ID']}/view"
+    except Exception as err:  # a missing link must never fail the upload step
+        logger.debug("Could not look up the Drive link of %s: %s", filename, err)
+    return None
 
 
 def zip_and_upload_untargeted_results(ctx: RunContext) -> None:
-    """Step 7: zip projects whose MZmine and FBMN finished, then upload to Drive."""
-    logger.info("Step 7/7: Zipping up and (optionally) uploading output folders to gdrive...")
+    """Step 8: zip projects whose MZmine and FBMN finished, then upload to Drive."""
+    logger.info("Step 8/8: Zipping up and (optionally) uploading output folders to gdrive...")
     gcfg: dict[str, Any] = ctx.config["gdrive"]
     download_dir = ctx.paths["download_dir"]
     df = ctx.get_tasks()
@@ -184,6 +210,8 @@ def zip_and_upload_untargeted_results(ctx: RunContext) -> None:
             logger.warning(tab_print(
                 f"Warning! Project {project} has less than {gcfg.get('min_features', 0)} features in the "
                 f"{polarity_list} peak height table(s). Skipping zip and upload...", 1))
+            ctx.progress(project, "upload", NA, once=True,
+                         detail=f"{n_features} features (minimum {gcfg.get('min_features', 0)}): not zipped or uploaded")
             continue
         if ctx.dry_run:
             logger.info(tab_print(f"[dry-run] Would zip {project} ({n_features} features) to {archive}"
@@ -207,12 +235,24 @@ def zip_and_upload_untargeted_results(ctx: RunContext) -> None:
         abridged = None
         if gcfg.get("abridged_filenames", True):
             abridged = abridged_project_name(project, gcfg.get("abridged_strip_suffixes", []))
-        zip_untargeted_results([t.directory for t in tasks], archive, project, extra, abridged)
+        try:
+            zip_untargeted_results([t.directory for t in tasks], archive, project, extra, abridged)
+        except Exception as err:
+            ctx.progress(project, "upload", FAILED, detail=f"zipping failed: {type(err).__name__}: {err}")
+            raise
         set_group(archive, ctx.group)
         zip_count += 1
-        if gcfg.get("upload", True) and os.path.exists(archive):
-            if upload_to_google_drive(archive, gcfg["remote"], overwrite=ctx.overwrite_drive):
+        if not gcfg.get("upload", True):
+            ctx.progress(project, "upload", NA, detail=f"zipped to {archive}; Google Drive upload is off")
+        elif os.path.exists(archive):
+            outcome, message = upload_zip_to_google_drive(archive, gcfg["remote"], overwrite=ctx.overwrite_drive)
+            if outcome == "uploaded":
                 upload_count += 1
+            if outcome == "failed":
+                ctx.progress(project, "upload", FAILED, detail=message)
+            else:
+                ctx.progress(project, "upload", DONE, detail=message,
+                             link=drive_file_url(gcfg["remote"], archive.name))
     if zip_count == 0:
         logger.info(tab_print("No newly completed untargeted projects to be zipped.", 2))
     logger.info(tab_print(f"{upload_count} new complete untargeted projects uploaded.", 1))

@@ -67,6 +67,7 @@ metatlas2.sh run \
     [--overwrite] \
     [--skip-rt-align] \
     [--skip-curation] \
+    [--custom_analysis] \
     [--log-to-stdout]
 ```
 
@@ -82,6 +83,7 @@ metatlas2.sh submit \
     [--overwrite] \
     [--skip-rt-align] \
     [--skip-curation] \
+    [--custom_analysis] \
     [--account m2650] \
     [--qos regular] \
     [--constraint cpu] \
@@ -108,6 +110,7 @@ The `submit` subcommand is NERSC only (on Dori, see [portable_hpc.md](portable_h
 | `--overwrite` | No | `False` | Overwrite the project database if it already exists during setup. |
 | `--skip-rt-align` | No | `False` | Skip the RT Alignment stage. Reference atlases are copied into the project DB as RT-aligned without applying a model. |
 | `--skip-curation` | No | `False` | Skip the manual curation GUI step after auto-identification. Applies automatic curation defaults and runs the analysis summary directly. |
+| `--custom_analysis` | No | `False` | Mark this RTA/TGA as a custom analysis, the same as `GENERAL.custom_analysis: true`. It then appears on the Custom tab of the progress tracker instead of Targeted (see [progress_tracking.md](progress_tracking.md#custom-analyses)). `--custom-analysis` also works. |
 | `--log-to-stdout` | No | `False` | Write log output to stdout in addition to the project log file (`run` only; ignored by `submit`). |
 
 ### Additional `submit`-only arguments
@@ -164,6 +167,7 @@ GENERAL:
   msms_refs_db_filter:          # Optional: filter MS2 refs by database name (e.g. metatlas)
   gdrive_subfolder:             # Optional: Google Drive folder ID for uploads
   max_workers:                  # Optional: max parallel workers for data extraction
+  custom_analysis: false        # Optional: true marks a custom analysis (Custom tab of the progress tracker)
 
 GUI:
   gui_require_all_evaluated: false
@@ -218,6 +222,7 @@ Do not mix bare tags and lists at the same level (e.g. `[EMA, [ProtAA]]` is an e
 | `msms_refs_db_filter` | string | `null` | Filter MS2 reference spectra by database name (e.g. `metatlas`). Applied to both file and database sources. |
 | `gdrive_subfolder` | string | `null` | Google Drive folder ID for optional output uploads. |
 | `max_workers` | int | `null` | Maximum number of parallel worker processes for data extraction. `null` uses 2 workers; values are capped at the CPU count. |
+| `custom_analysis` | bool | `false` | `true` marks this RTA/TGA as a custom analysis, as does the `--custom_analysis` flag (either one is enough). The value is saved with the RTA/TGA's config, so curation and summary events from its notebooks are marked custom too. It only affects the [progress tracker](progress_tracking.md#custom-analyses). |
 
 ---
 
@@ -508,3 +513,4 @@ metatlas2.sh submit \
 - If `use_existing_rt_alignment: true` is set in the config, the RT alignment stage reads the previously generated RT-aligned atlases, even if `--skip-rt-align` is not passed.
 - JupyterLab notebooks are generated in the `TGA<N>/<atlas_label>/` directory for manual curation analysis at the end of this workflow. Open them to manually curate identifications and export final results.
 - The `--skip-curation` flag is useful for automated pipelines where manual review is not required. It applies default curation decisions (keeping all auto-identified compounds) and runs the analysis summary immediately after auto-identification.
+- Each stage (setup, RT alignment, auto identification, curation, summary, upload) records its progress for the "Metabolomics_Tracking" sheet. Each RTA/TGA gets its own rows there. See [progress_tracking.md](progress_tracking.md).

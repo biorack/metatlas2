@@ -14,7 +14,8 @@ project_setup     Step 1: find new projects and write MZmine inputs.
 mzmine            MZmine batch/sbatch files, Step 2 (status) and Step 3 (queue jobs).
 feature_filtering Feature counts and background-filtered peak-height tables.
 gnps2             GNPS2 HTTP/SFTP client, FBMN/Everything Bagel params, MGF helpers.
-packaging         Step 7: zip results and upload to Google Drive.
-pipeline          Orchestrates Steps 1-7 (plus Steps 4-6 implementations).
+fbmn              Steps 4-7: FBMN status, Everything Bagel status, FBMN (+EB) submission, downloads.
+packaging         Step 8: zip results and upload to Google Drive.
+pipeline          Orchestrates Steps 1-8.
 status_report     Tabular status report used by the email scripts.
 """

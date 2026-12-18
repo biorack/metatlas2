@@ -56,6 +56,11 @@ def parse_args():
         p.add_argument("--skip-rt-align", action="store_true", default=False)
         p.add_argument("--skip-curation", action="store_true", default=False)
         p.add_argument("--log-to-stdout", action="store_true", default=False, help="Write log output to stdout in addition to the project log file.")
+        p.add_argument(
+            "--custom_analysis", "--custom-analysis", dest="custom_analysis", action="store_true", default=False,
+            help="Mark this RTA/TGA as a custom analysis (same as GENERAL.custom_analysis: true); "
+                 "it is tracked on the Custom tab of the progress sheet.",
+        )
 
     run_parser = subparsers.add_parser("run", help="Execute the pre-curation workflow directly")
     add_shared_args(run_parser)
@@ -94,6 +99,7 @@ def generate_slurm_script(args, paths) -> str:
     if args.overwrite: extra_flags.append("--overwrite")
     if args.skip_rt_align: extra_flags.append("--skip-rt-align")
     if args.skip_curation: extra_flags.append("--skip-curation")
+    if getattr(args, "custom_analysis", False): extra_flags.append("--custom_analysis")
     if args.analysis_subset: extra_flags.append("--analysis-subset " + ",".join(args.analysis_subset))
     extra_flags_str = " \\\n ".join(extra_flags)
 
@@ -134,15 +140,28 @@ def main():
     import metatlas2.shared_tools.load_tools as ldt
     import metatlas2.targeted.workflows as wfs
     import metatlas2.shared_tools.logging_config as lcf
+    import metatlas2.progress as progress
 
-    config = ldt.load_metatlas2_config(args.config, analysis_subset=args.analysis_subset)
+    custom_flag = getattr(args, "custom_analysis", False)
+    try:
+        config = ldt.load_metatlas2_config(args.config, analysis_subset=args.analysis_subset)
+        if custom_flag:
+            config.general_config["custom_analysis"] = True
 
-    paths = set_up_paths(
-        config=config,
-        project_name=args.project,
-        rt_alignment_number=args.rt_align_num,
-        analysis_number=args.analysis_num,
-    )
+        paths = set_up_paths(
+            config=config,
+            project_name=args.project,
+            rt_alignment_number=args.rt_align_num,
+            analysis_number=args.analysis_num,
+        )
+    except Exception as err:
+        # Project setup never started: still show the run as failed on the progress sheet.
+        if args.command == "run":
+            progress.record(
+                "targeted", args.project, "setup", progress.FAILED, detail=f"{type(err).__name__}: {err}",
+                rta=args.rt_align_num, tga=args.analysis_num, custom=True if custom_flag else None,
+            )
+        raise
 
     log_file = paths["log_path"]
     workflow_log_to_stdout = args.log_to_stdout if args.command == "run" else False
@@ -225,6 +244,13 @@ def main():
                 logger.info(
                     f"Running auto-curated analysis summary for "
                     f"{chrom}-{pol}-{acat}-{aname} (atlas_uid={atlas_uid})..."
+                )
+
+                progress.record(
+                    "targeted", args.project, "curation", progress.NA,
+                    detail="skipped (--skip-curation): auto-curation defaults applied",
+                    rta=args.rt_align_num, tga=args.analysis_num, polarity=pol, atlas=aname,
+                    category=str(acat), chromatography=chrom,
                 )
 
                 run_params = {
