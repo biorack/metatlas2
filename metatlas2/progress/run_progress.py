@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import os
 import sys
 from pathlib import Path
 from typing import Any
 
 import metatlas2.progress.config as pcfg
-from metatlas2.progress.events import DONE, read_event, record
+from metatlas2.progress.events import DONE, ensure_shared_dir, read_event, record
 from metatlas2.progress.sheet import DryRunBackend, GspreadBackend, local_time, setup_spreadsheet, sync_sheet
 from metatlas2.progress.state import ProgressState
 
@@ -73,8 +74,13 @@ def all_units(state: ProgressState) -> set[tuple[str, str]]:
 
 def cmd_sync(args: argparse.Namespace) -> int:
     root = _progress_dir()
-    root.mkdir(parents=True, exist_ok=True)
+    # Analysts (manual syncs) and msdata (scron) share this folder and its files.
+    ensure_shared_dir(root)
     with open(root / "sync.lock", "a") as lock:
+        try:
+            os.chmod(root / "sync.lock", 0o664)
+        except OSError:  # not ours: someone else created it, already shared
+            pass
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

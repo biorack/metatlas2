@@ -81,7 +81,7 @@ def _truncate(text: Any) -> str | None:
     return text if len(text) <= MAX_TEXT else text[: MAX_TEXT - 1] + "…"
 
 
-def _ensure_dir(path: Path) -> None:
+def ensure_shared_dir(path: Path) -> None:
     """Create *path* (and parents) group-writable and setgid, owned by the shared group."""
     missing = []
     current = path
@@ -183,14 +183,14 @@ def record(
         if once:
             marker = _once_marker(event)
             if marker is not None:
-                _ensure_dir(marker.parent)
+                ensure_shared_dir(marker.parent)
                 try:
                     fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o664)
                     os.close(fd)
                 except FileExistsError:
                     return None
         folder = pcfg.events_dir() / f"{now:%Y}" / f"{now:%m}"
-        _ensure_dir(folder)
+        ensure_shared_dir(folder)
         name = f"{now:%Y%m%dT%H%M%S%f}_{user}_{os.getpid()}_{uuid.uuid4().hex[:8]}.json"
         path = folder / name
         _write_json_atomic(path, event)
