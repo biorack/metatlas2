@@ -30,6 +30,7 @@ import duckdb
 import pandas as pd
 from rdkit.Chem import Descriptors, rdMolDescriptors
 
+import metatlas2.progress as progress
 import metatlas2.shared_tools.logging_config as lcf
 from metatlas2.shared_tools.atlas_sheet import (
     ATLAS_COLUMNS,
@@ -146,7 +147,9 @@ def run_atlas_and_msms_deposit(
         log_file=str(log_dir / "atlas_and_msms_deposit.log"),
         log_to_stdout=True,
         reconfigure_existing=False,
-    ):
+    ), progress.step("standards", config["project"]["standards_run_name"],
+                     "deposit_preview" if dry_run else "deposit",
+                     annotation_run_id=int(annotation_run_id), alignment_run_id=int(alignment_run_id)) as step:
         if dry_run:
             if deposit_id is not None:
                 raise ValueError("deposit_id selects an existing preview; omit it for a dry run.")
@@ -165,10 +168,25 @@ def run_atlas_and_msms_deposit(
             status = sadb.get_deposit(db_path, deposit)["status"]
             message = (f"Deposit {deposit} of annotation run {annotation_run_id}, "
                        f"alignment run {alignment_run_id}: {status}.")
+        _describe_deposit_step(step, sadb.get_deposit(db_path, deposit), dry_run)
     from IPython.display import HTML, display
     display(HTML(
         f"<div style='font-size: 20px; font-weight: bold;'>{message}</div><div>Files: {directory}</div>"
     ))
+
+
+def _describe_deposit_step(step: Any, deposit: dict[str, Any], dry_run: bool) -> None:
+    """Set the progress outcome of a deposit preview or deposit from its ``sa_deposits`` row."""
+    step.scope["deposit_id"] = int(deposit["deposit_id"])
+    url = deposit.get("gdrive_url")
+    step.link = url if isinstance(url, str) and url else None
+    if dry_run:
+        step.detail = f"deposit {deposit['deposit_id']} previewed"
+        return
+    stages = ", ".join(f"{stage}: {deposit.get(f'{stage}_stage')}" for stage in ("compounds", "atlas", "msms"))
+    step.detail = f"deposit {deposit['deposit_id']} {deposit['status']} ({stages})"
+    if deposit["status"] != "deposited":
+        step.status = progress.IN_PROGRESS
 
 
 # ---------------------------------------------------------------------------

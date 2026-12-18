@@ -4,12 +4,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
 import metatlas2.shared_tools.file_and_project_format as fpf
+import metatlas2.shared_tools.google_sheets as google_sheets
 import metatlas2.shared_tools.logging_config as lcf
 import metatlas2.shared_tools.load_tools as ldt
 
@@ -17,9 +17,7 @@ logger = lcf.get_logger("atlas_sheet")
 
 ATLAS_SPREADSHEET = "1915jP523jCWwtcFM5rv0X3AmbZzPhN1ijcoX5Dw0Svw"
 ATLAS_WORKSHEET = "complete_atlas"
-GOOGLE_SERVICE_ACCOUNT_FILE = (
-    "/global/cfs/cdirs/metatlas/.jgi_production_atlas_google_api_key_1d798f188868.json"
-)
+GOOGLE_SERVICE_ACCOUNT_FILE = google_sheets.GOOGLE_SERVICE_ACCOUNT_FILE
 ATLAS_COLUMNS = [
     "label", "compound_name", "inchi_key", "smiles", "inchi", "formula", "adduct",
     "mz", "rt_peak", "rt_min", "rt_max", "mz_tolerance", "chromatography", "polarity",
@@ -67,19 +65,7 @@ def open_centralized_atlas_worksheet(
     service_account_file: str = GOOGLE_SERVICE_ACCOUNT_FILE,
 ) -> tuple[Any, Any]:
     """Authorize and open the shared centralized-atlas worksheet."""
-    credential_path = Path(service_account_file)
-    if not credential_path.is_file():
-        raise FileNotFoundError(f"Google Sheets service account file not found: {credential_path}")
-
-    import gspread
-    from oauth2client.service_account import ServiceAccountCredentials
-
-    credentials = ServiceAccountCredentials.from_json_keyfile_name(
-        str(credential_path),
-        ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"],
-    )
-    spreadsheet = gspread.authorize(credentials).open_by_key(spreadsheet_id)
-    return spreadsheet, spreadsheet.worksheet(worksheet_name)
+    return google_sheets.open_worksheet(spreadsheet_id, worksheet_name, service_account_file)
 
 
 def _normalize_tags(tags: Any) -> list[str] | list[list[str]]:

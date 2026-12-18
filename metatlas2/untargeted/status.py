@@ -58,6 +58,7 @@ FILE_SUFFIXES: dict[str, str] = {
     "filtering_summary": "_peak-height-filtering-summary.csv",
     "fbmn_task": "_gnps2-fbmn-task.txt",
     "eb_task": "_gnps2-eb-task.txt",
+    "eb_status": "_gnps2-eb-status.txt",  # "DONE|FAILED <epoch> <task_id>" once Everything Bagel finished
     "gnps2_link": "_gnps2-page-link.txt",
     "fbmn_graphml": "_gnps2-fbmn-network.graphml",
     "fbmn_library_results": "_gnps2-fbmn-library-results.tsv",

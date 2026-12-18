@@ -99,6 +99,8 @@ GNPS2:
   mirror_raw_data: true
   mirror_mzmine_results: true
   submit_everything_bagel: true
+  # Everything Bagel task files older than this are no longer polled for a final status (EB_Status step).
+  eb_status_max_age_days: 30
   # Internal calibrant removed from MGF files before FBMN submission.
   calibrant_mz: {positive: 202.0777, negative: 202.0788}
   calibrant_ppm: 5

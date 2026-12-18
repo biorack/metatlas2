@@ -24,6 +24,7 @@ STEP_NAMES = (
     "MZmine_Status",
     "MZmine_Submit",
     "FBMN_Status",
+    "EB_Status",
     "FBMN_Submit",
     "FBMN_Download",
     "Zip_and_Upload",
@@ -116,6 +117,8 @@ DEFAULT_CONFIG: dict[str, dict[str, Any]] = {
         "mirror_raw_data": True,
         "mirror_mzmine_results": True,
         "submit_everything_bagel": True,
+        # Everything Bagel task files older than this are no longer polled for a final status.
+        "eb_status_max_age_days": 30,
         "calibrant_mz": {"positive": 202.07770, "negative": 202.07880}, # Internal calibrant m/z removed from MGF files before FBMN submission.
         "calibrant_ppm": 5,
         "fbmn_params": {

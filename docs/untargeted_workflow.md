@@ -4,7 +4,7 @@ The untargeted pipeline turns new LC-MS/MS projects into feature tables, molecul
 
 1. Find new projects in LIMS.
 2. Run MZmine feature finding on Slurm.
-3. Run Feature-Based Molecular Networking (FBMN) and Everything Bagel on GNPS2.
+3. Run Feature-Based Molecular Networking (FBMN) and Everything Bagel on GNPS2, and follow both to completion.
 4. Download the results.
 5. Zip and upload.
 
@@ -59,7 +59,7 @@ Both read their recipients from the same files as before (`/global/cfs/cdirs/met
 
 ---
 
-## The seven steps
+## The eight steps
 
 Each run executes all steps in order (minus `--skip_steps`). A project normally needs about three runs to finish, because the steps only *submit* work and the next run picks up the result. A step that raises an exception is logged with its traceback and the remaining steps still run; the run then exits non-zero.
 
@@ -69,9 +69,12 @@ Each run executes all steps in order (minus `--skip_steps`). A project normally 
 | 2 | `MZmine_Status` | Finished MZmine jobs become `07 complete`, with feature, control and MS/MS counts and background-filtered tables. Dead jobs become `09 error` |
 | 3 | `MZmine_Submit` | Queue MZmine sbatch jobs (new projects; own errored jobs with retries left) |
 | 4 | `FBMN_Status` | Poll GNPS2 task status pages |
-| 5 | `FBMN_Submit` | Mirror MZmine results and raw mzML to GNPS2 over SFTP, strip the calibrant from the MGF, submit FBMN and Everything Bagel |
-| 6 | `FBMN_Download` | Download the network `.graphml`, library hits `.tsv` and the GNPS2 link |
-| 7 | `Zip_and_Upload` | Zip both polarities flat with the GNPS2 guide, shorten file names, and upload with rclone |
+| 5 | `EB_Status` | Poll Everything Bagel tasks that have no final status yet. DONE or FAILED is written to `_gnps2-eb-status.txt` and the [progress tracker](progress_tracking.md), not to LIMS |
+| 6 | `FBMN_Submit` | Mirror MZmine results and raw mzML to GNPS2 over SFTP, strip the calibrant from the MGF, submit FBMN and Everything Bagel |
+| 7 | `FBMN_Download` | Download the network `.graphml`, library hits `.tsv` and the GNPS2 link |
+| 8 | `Zip_and_Upload` | Zip both polarities flat with the GNPS2 guide, shorten file names, and upload with rclone |
+
+Every step also records its checkpoints as progress events for the "Metabolomics_Tracking" sheet; see [progress_tracking.md](progress_tracking.md).
 
 ### Step 1: which projects are picked up
 
@@ -97,6 +100,14 @@ The MZmine template is chosen from the instrument field (field 6):
 
 Use `--custom_mzmine_batch_params` (or `MZMINE.custom_batch_params`) to set one template for all projects.
 
+### Step 5: Everything Bagel status
+
+Everything Bagel (EB) is tracked by status only: its results are not downloaded, a failed task is not resubmitted, and the zip and upload depend on FBMN alone.
+
+- Step 5 polls every polarity that has a `_gnps2-eb-task.txt` and no final `_gnps2-eb-status.txt` for that task ID.
+- Task files older than `GNPS2.eb_status_max_age_days` (default 30) are not polled, so old projects are left alone.
+- Resubmitting EB (Step 6) deletes the old `_gnps2-eb-status.txt`, so the new task is polled.
+
 ### Status values (LIMS `untargeted_tasks`)
 
 | Value | Meaning |
@@ -121,10 +132,11 @@ Everything lives in `{output_dir}/{project}_{positive|negative}/`, with names pr
 | `_mzmine-status.txt` *(new)* | The sbatch script: `RUNNING <jobid> <epoch>`, then `DONE <epoch>` or `FAILED <rc> <epoch>` |
 | `-mzmine.out/.err`, `.mgf`, `_quant.csv`, `_peak-height.csv` | MZmine |
 | `_peak-height-filtered-*.csv`, `_peak-height-filtering-summary.csv` | Step 2 |
-| `_gnps2-fbmn-task.txt`, `_gnps2-eb-task.txt` | Step 5 |
-| `_gnps2-page-link.txt`, `_gnps2-fbmn-network.graphml`, `_gnps2-fbmn-library-results.tsv` | Step 6 |
+| `_gnps2-fbmn-task.txt`, `_gnps2-eb-task.txt` | Step 6 |
+| `_gnps2-eb-status.txt` *(new)* | Step 5: `DONE <epoch> <task_id>` or `FAILED <epoch> <task_id>` |
+| `_gnps2-page-link.txt`, `_gnps2-fbmn-network.graphml`, `_gnps2-fbmn-library-results.tsv` | Step 7 |
 
-The zip is written to `{download_dir}/{project}.zip`. The two new marker files are not included in it.
+The zip is written to `{download_dir}/{project}.zip`. The three new marker files (`_mzmine-queued.txt`, `_mzmine-status.txt`, `_gnps2-eb-status.txt`) are not included in it.
 
 ---
 
@@ -160,7 +172,7 @@ All defaults are built into `metatlas2/untargeted/config.py`. `configs/untargete
 | `PROJECT_SELECTION` | `min_file_age_hours`, `validate_names`, `skip_blank_filter`, `background_designator` |
 | `MZMINE` | `executable`, `batch_file_dir`, `template_rules`, `custom_batch_params`, `slurm.*`, `auto_resubmit_errors`, `max_retries`, `status_grace_hours`, `max_pending_hours` |
 | `FILTERING` | `background_ratio`, `zero_value`, HILIC/C18 solvent front/end |
-| `GNPS2` | `username`, `credentials_file`, SFTP host/port, mirroring and Everything Bagel switches, `calibrant_mz`, `fbmn_params`, `everything_bagel_params` |
+| `GNPS2` | `username`, `credentials_file`, SFTP host/port, mirroring and Everything Bagel switches, `eb_status_max_age_days`, `calibrant_mz`, `fbmn_params`, `everything_bagel_params` |
 | `GDRIVE` | `upload`, `remote`, `add_documentation`, `doc_name`, `abridged_filenames`, `min_features` |
 
 CLI flags override the config. The legacy flag names still work, for example `--background_ratio`, `--no_gdrive_upload`, `--skip_mirror_raw_data` and `--overwrite_fbmn`. Run `metatlas2.sh untargeted run --help` for the full list.
@@ -193,7 +205,7 @@ Everything it would have done is logged with a `[dry-run]` prefix, so it is safe
 **Bug fixes**
 
 - Errored MZmine jobs are resubmitted automatically. Legacy Step 3 only looked at projects created by Step 1 in the same run. The fix is limited by the retry cap and only applies to jobs queued by this pipeline.
-- `12 not relevant` changes made in the error branches of Steps 3 and 5 are now written to LIMS. The legacy code set them in memory only.
+- `12 not relevant` changes made in the error branches of Steps 3 and 6 are now written to LIMS. The legacy code set them in memory only.
 - `status --update_lims_table` works (it crashed with a TypeError) and is a real flag. It was `type=bool`, so any value counted as True.
 - A missing task ID in a GNPS2 response is logged instead of raising `KeyError`.
 
@@ -202,12 +214,14 @@ Everything it would have done is logged with a `[dry-run]` prefix, so it is safe
 - Slurm is handled by the host-side queue and the marker files described [above](#how-slurm-works-from-the-container), instead of `squeue`.
 - A failing step no longer aborts the rest of the run.
 - A dry-run mode exists.
-- Steps 3 and 5 never resubmit a polarity that is `04 running`, unless you pass `--direct_input` together with `--overwrite_mzmine`.
+- Steps 3 and 6 never resubmit a polarity that is `04 running`, unless you pass `--direct_input` together with `--overwrite_mzmine`.
 - `--project_tag` and `--fps_files_only` were dropped. Use separate configs and `--custom_mzmine_batch_params` instead.
 - Zips are built with Python `zipfile` (deflate-compressed) instead of `zip -rj`. The abridged rename happens in memory instead of in `/tmp`.
 - The log format is the metatlas2 one (`time | logger | LEVEL | message`). The "Successfully started/completed" markers that the email script relies on are unchanged.
 - Group ownership failures are logged at INFO, as before.
 - The email sender address is no longer hardcoded.
+- Everything Bagel tasks are polled (Step 5, `EB_Status`). Their results are still not downloaded.
+- Each step records progress events for the "Metabolomics_Tracking" sheet ([progress_tracking.md](progress_tracking.md)).
 
 **Legacy quirks kept on purpose**
 
@@ -220,7 +234,7 @@ These are marked `LEGACY QUIRK` in the code. They shape existing outputs, so the
   - empty tables drop the `row ID` header;
   - JGI projects never get empty tables written.
 - The calibrant filter removes *any* MGF line containing a number within 5 ppm of 202.0777 (positive) or 202.0788 (negative), including header lines.
-- Everything Bagel tasks are submitted but never polled or downloaded.
+- Everything Bagel results are not downloaded or included in the zip.
 
 ### Verified parity
 
@@ -260,8 +274,8 @@ The legacy scrontab jobs keep running until they are switched off. Don't run bot
 | `untargeted/mzmine.py` | Templates, sbatch, job markers, Steps 2–3 |
 | `untargeted/feature_filtering.py` | Counts and background-filtered peak-height tables |
 | `untargeted/gnps2.py` | `Gnps2Client` (HTTP + SFTP), FBMN/EB parameters, MGF helpers |
-| `untargeted/fbmn.py` | Steps 4–6 |
-| `untargeted/packaging.py` | Step 7 |
+| `untargeted/fbmn.py` | Steps 4–7 |
+| `untargeted/packaging.py` | Step 8 |
 | `untargeted/pipeline.py` | Step orchestration and log markers |
 | `untargeted/status_report.py` | Status table for `status` and the email scripts |
 

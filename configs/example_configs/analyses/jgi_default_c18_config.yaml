@@ -4,6 +4,7 @@ GENERAL:
   msms_refs_db_filter: metatlas
   gdrive_subfolder: 0B-ZDcHbPi-aqZzE5V3hOZFc0dms
   max_workers: 5
+  custom_analysis: false
 GUI:
   gui_width: 32
   gui_height: 11.5

@@ -137,6 +137,14 @@ def test_portable_mode_rejects_submit(tmp_path: Path) -> None:
     assert "only supported on NERSC" in result.stderr
 
 
+def test_portable_mode_rejects_progress(tmp_path: Path) -> None:
+    env, _, log = _make_env(tmp_path, "docker")
+    result = _run(env, "progress", "sync")
+    assert result.returncode == 1
+    assert "only available on NERSC" in result.stderr
+    assert not log.exists()
+
+
 def test_no_subcommand_prints_usage(tmp_path: Path) -> None:
     env, _, _ = _make_env(tmp_path, "docker")
     result = _run(env)

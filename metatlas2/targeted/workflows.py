@@ -23,7 +23,34 @@ import metatlas2.shared_tools.notebook_generator as nbg
 import metatlas2.shared_tools.load_tools as ldt
 import metatlas2.shared_tools.logging_config as lcf
 import metatlas2.shared_tools.gdrive_upload as gdu
+import metatlas2.progress as progress
+from metatlas2.progress import DONE, FAILED, NA
 logger = lcf.get_logger('workflows')
+
+
+def _is_custom(config: Any) -> bool:
+    return bool(getattr(config, "custom_analysis", False))
+
+
+def _ta_scope(ta: Any) -> dict[str, Any]:
+    """Progress-event scope that identifies one targeted analysis."""
+    category = getattr(ta.atlas_category, "value", ta.atlas_category)
+    return {"polarity": ta.polarity, "atlas": ta.atlas_name, "category": str(category),
+            "chromatography": ta.chromatography}
+
+
+def _run_params_scope(run_parameters: dict[str, Any]) -> dict[str, Any]:
+    """Progress-event scope from a curation notebook's RUN_PARAMS."""
+    category = run_parameters.get("atlas_category")
+    return {
+        "rta": run_parameters.get("rt_alignment_number"),
+        "tga": run_parameters.get("analysis_number"),
+        "polarity": run_parameters.get("polarity"),
+        "atlas": run_parameters.get("atlas_name"),
+        "category": str(getattr(category, "value", category)) if category is not None else None,
+        "chromatography": run_parameters.get("chromatography"),
+    }
+
 
 def run_project_setup(
     project_name: str,
@@ -38,14 +65,20 @@ def run_project_setup(
 
     project_obj = Project()
 
-    project_obj.setup(
-        project_name=project_name,
-        config=config,
-        paths=paths,
-        overwrite_existing=overwrite_existing,
-        rt_alignment_number=rt_alignment_number,
-        analysis_number=analysis_number,
-    )
+    with progress.step("targeted", project_name, "setup", rta=rt_alignment_number, tga=analysis_number,
+                       custom=_is_custom(config)) as tracked:
+        project_obj.setup(
+            project_name=project_name,
+            config=config,
+            paths=paths,
+            overwrite_existing=overwrite_existing,
+            rt_alignment_number=rt_alignment_number,
+            analysis_number=analysis_number,
+        )
+        stored = project_obj.config or config
+        tracked.scope["custom"] = _is_custom(config) or _is_custom(stored)
+        tracked.scope["analyses"] = [_ta_scope(ta) for ta in stored.targeted_analyses]
+        tracked.detail = f"{len(stored.targeted_analyses)} targeted analyses"
 
 def run_rt_alignment(
     project_name: str,
@@ -53,6 +86,23 @@ def run_rt_alignment(
     analysis_number: int,
     skip_alignment: bool = False,
 ) -> None:
+    with progress.step("targeted", project_name, "rt_alignment",
+                       rta=rt_alignment_number, tga=analysis_number) as tracked:
+        outcome = _run_rt_alignment(project_name, rt_alignment_number, analysis_number, skip_alignment)
+        if outcome == "skipped":
+            tracked.status = NA
+            tracked.detail = "skipped (--skip-rt-align): reference atlases used without alignment"
+        elif outcome == "reused":
+            tracked.detail = f"reused the existing RTA{rt_alignment_number} alignment"
+
+
+def _run_rt_alignment(
+    project_name: str,
+    rt_alignment_number: int,
+    analysis_number: int,
+    skip_alignment: bool = False,
+) -> str:
+    """Run RT alignment. Returns ``aligned``, ``reused`` (existing alignment) or ``skipped``."""
 
     from metatlas2.shared_tools.workflow_objects import RTAlign, Atlas, AtlasStage
 
@@ -67,7 +117,7 @@ def run_rt_alignment(
 
     if rt_align_obj.run_alignment is False:
         logger.info(f"RT alignment is disabled or aligned atlases already exist for RT alignment number {rt_align_obj.rt_alignment_number}. Skipping RT alignment procedure and exiting.")
-        return
+        return "skipped" if skip_alignment else "reused"
 
     logger.info(f"Retrieving all LCMS runs for project...")
     project_lcmsruns = dbi.get_lcmsruns_from_db(
@@ -164,6 +214,7 @@ def run_rt_alignment(
     if rt_align_obj.rt_alignment_params.get('upload_to_gdrive', False):
         logger.info("Uploading RT alignment results to Google Drive...")
         gdu.copy_outputs_to_google_drive(rt_align_obj, "RT_ALIGNMENT", overwrite=False)
+    return "aligned"
 
 def run_auto_identification(
     project_name: str,
@@ -210,68 +261,18 @@ def run_auto_identification(
             )
             continue
 
+        scope = dict(rta=auto_id_obj.rt_alignment_number, tga=auto_id_obj.analysis_number, **_ta_scope(ta))
         autoid_atlas_info = dbi.get_atlas_uid_from_stage(
             obj=auto_id_obj,
             stage=AtlasStage.RT_ALIGNED
         )
-        if not autoid_atlas_info: continue
+        if not autoid_atlas_info:
+            progress.record("targeted", project_name, "auto_id", FAILED,
+                            detail="no RT-aligned atlas found for this analysis", **scope)
+            continue
 
-        os.makedirs(auto_id_obj.paths['analysis_results_output_dir'], exist_ok=True)
-
-        auto_id_obj.aligned_atlas_obj = Atlas.from_database(
-            database_path=auto_id_obj.paths['project_db_path'],
-            atlas_uid=autoid_atlas_info['atlas_uid'],
-            main_db_path=auto_id_obj.paths['main_db_path']
-        )
-
-        logger.info(f"Cloning aligned Atlas {auto_id_obj.aligned_atlas_obj.atlas_uid} for auto identification stage...")
-        auto_id_obj.auto_ided_atlas_obj = dbi.clone_atlas(
-            obj=auto_id_obj,
-            stage=AtlasStage.AUTO_IDED,
-            ta=ta
-        )
-
-        logger.info("Finding LCMSRuns matching criteria for auto identification...")
-        auto_id_obj.autoid_lcmsruns = lrt.filter_lcmsruns_list(
-            lcmsruns=project_lcmsruns,
-            include_file_type=auto_id_obj.ta.params.get('include_lcmsruns', []),
-            exclude_file_type=auto_id_obj.ta.params['exclude_lcmsruns'].get('data_extraction', []),
-            chromatography=ta.chromatography,
-            polarity=ta.polarity
-        )
-
-        logger.info("Passing Atlas and LCMSRuns to data extractor...")
-        edh.extract_data_from_raw(
-            obj=auto_id_obj,
-            stage="auto_identification",
-        )
-
-        logger.info("Passing ExperimentalData to MS2 hit finder...")
-        mhd.find_ms2_hits(
-            auto_id_obj=auto_id_obj
-        )
-
-        logger.info("Passing ExperimentalData and Atlas to ManualCuration creator...")
-        ccc.create_manual_curation_obj(
-            auto_id_obj=auto_id_obj
-        )
-
-        logger.info("Passing filtered AutoIdentification object to database saver...")
-        dbi.save_auto_identification_results_to_db(
-            auto_id_obj=auto_id_obj
-        )
-
-        logger.info("Creating post-auto-ID Atlas from filtered data...")
-        dbi.update_compound_mzrt_for_atlas(
-            obj=auto_id_obj,
-            mz_rt_update_df=auto_id_obj.experimental_data.curation_df,
-            stage=AtlasStage.AUTO_IDED,
-        )
-
-        logger.info("Passing Atlas object to curation notebook generator...")
-        nbg.generate_gui_notebooks(
-            auto_id_obj=auto_id_obj
-        )
+        with progress.step("targeted", project_name, "auto_id", **scope):
+            _auto_identify_analysis(auto_id_obj, autoid_atlas_info, project_lcmsruns)
 
     logger.info("Generating query notebook for RTA%s / TGA%s...", auto_id_obj.rt_alignment_number, auto_id_obj.analysis_number)
     nbg.generate_query_notebook(
@@ -280,6 +281,70 @@ def run_auto_identification(
 
     return
 
+
+def _auto_identify_analysis(auto_id_obj: Any, autoid_atlas_info: dict[str, Any], project_lcmsruns: list) -> None:
+    """Auto-identify one targeted analysis (``auto_id_obj.ta``) and write its curation notebook."""
+    from metatlas2.shared_tools.workflow_objects import Atlas, AtlasStage
+
+    ta = auto_id_obj.ta
+    os.makedirs(auto_id_obj.paths['analysis_results_output_dir'], exist_ok=True)
+
+    auto_id_obj.aligned_atlas_obj = Atlas.from_database(
+        database_path=auto_id_obj.paths['project_db_path'],
+        atlas_uid=autoid_atlas_info['atlas_uid'],
+        main_db_path=auto_id_obj.paths['main_db_path']
+    )
+
+    logger.info(f"Cloning aligned Atlas {auto_id_obj.aligned_atlas_obj.atlas_uid} for auto identification stage...")
+    auto_id_obj.auto_ided_atlas_obj = dbi.clone_atlas(
+        obj=auto_id_obj,
+        stage=AtlasStage.AUTO_IDED,
+        ta=ta
+    )
+
+    logger.info("Finding LCMSRuns matching criteria for auto identification...")
+    auto_id_obj.autoid_lcmsruns = lrt.filter_lcmsruns_list(
+        lcmsruns=project_lcmsruns,
+        include_file_type=auto_id_obj.ta.params.get('include_lcmsruns', []),
+        exclude_file_type=auto_id_obj.ta.params['exclude_lcmsruns'].get('data_extraction', []),
+        chromatography=ta.chromatography,
+        polarity=ta.polarity
+    )
+
+    logger.info("Passing Atlas and LCMSRuns to data extractor...")
+    edh.extract_data_from_raw(
+        obj=auto_id_obj,
+        stage="auto_identification",
+    )
+
+    logger.info("Passing ExperimentalData to MS2 hit finder...")
+    mhd.find_ms2_hits(
+        auto_id_obj=auto_id_obj
+    )
+
+    logger.info("Passing ExperimentalData and Atlas to ManualCuration creator...")
+    ccc.create_manual_curation_obj(
+        auto_id_obj=auto_id_obj
+    )
+
+    logger.info("Passing filtered AutoIdentification object to database saver...")
+    dbi.save_auto_identification_results_to_db(
+        auto_id_obj=auto_id_obj
+    )
+
+    logger.info("Creating post-auto-ID Atlas from filtered data...")
+    dbi.update_compound_mzrt_for_atlas(
+        obj=auto_id_obj,
+        mz_rt_update_df=auto_id_obj.experimental_data.curation_df,
+        stage=AtlasStage.AUTO_IDED,
+    )
+
+    logger.info("Passing Atlas object to curation notebook generator...")
+    nbg.generate_gui_notebooks(
+        auto_id_obj=auto_id_obj
+    )
+
+
 def run_analysis_gui(
     run_parameters: dict[str, Any],
     override_parameters: dict[str, Any] = None,
@@ -287,12 +352,32 @@ def run_analysis_gui(
 ) -> dict:
     """Launch the interactive manual-curation Dash GUI.
 
+    Tracked as the ``curation`` progress step: in progress while the GUI is
+    open, done when it is closed with every compound saved, failed otherwise.
+
     Returns
     -------
     dict
         database flush errors, if they exist, to make sure summaries are not generated
         if the manual curation data wasn't properly saved
     """
+    with progress.step("targeted", run_parameters.get("project_name"), "curation",
+                       **_run_params_scope(run_parameters)) as tracked:
+        database_flush_errors = _run_analysis_gui(run_parameters, override_parameters, dash_app_port)
+        if database_flush_errors:
+            tracked.status = FAILED
+            tracked.detail = f"{len(database_flush_errors)} compound(s) could not be saved to the project database"
+        else:
+            tracked.detail = "curation GUI closed; all curation data saved"
+    return database_flush_errors
+
+
+def _run_analysis_gui(
+    run_parameters: dict[str, Any],
+    override_parameters: dict[str, Any] = None,
+    dash_app_port: int = 8050,
+) -> dict:
+    """Launch the manual-curation GUI and block until it is closed. Returns database flush errors."""
 
     from metatlas2.shared_tools.workflow_objects import Atlas, AnalysisGUI, AtlasStage
 
@@ -404,7 +489,43 @@ def run_analysis_summary(
     auto_curate: bool = False,
     database_flush_errors: dict = None,
 ) -> None:
+    """Run the post-curation analysis summary for one targeted analysis, then upload it.
+
+    Tracked as two progress steps, ``summary`` and ``upload`` (see
+    :func:`_run_analysis_summary` for the parameters).
+    """
+    project = run_parameters.get("project_name")
+    scope = _run_params_scope(run_parameters)
+    with progress.step("targeted", project, "summary", **scope) as tracked:
+        summary_obj = _run_analysis_summary(
+            run_parameters=run_parameters,
+            override_parameters=override_parameters,
+            overwrite=overwrite,
+            auto_curate=auto_curate,
+            database_flush_errors=database_flush_errors,
+        )
+        tracked.detail = "auto-curated (--skip-curation)" if auto_curate else None
+
+    _upload_analysis_summary(summary_obj, overwrite, project, scope)
+
+    logger.info("Changing group ownership of project output folder to the 'metatlas' group...")
+    ldt.change_ownership_to_metatlas_group(
+        project_dir_path=summary_obj.paths['project_directory']
+    )
+
+    logger.info(f"Analysis summary procedure complete for RTA{summary_obj.rt_alignment_number} and TGA{summary_obj.analysis_number}!")
+
+
+def _run_analysis_summary(
+    run_parameters: dict[str, Any],
+    override_parameters: dict[str, Any] = None,
+    overwrite: bool = False,
+    auto_curate: bool = False,
+    database_flush_errors: dict = None,
+) -> Any:
     """Run the post-curation analysis summary for one targeted analysis.
+
+    Returns the ``AnalysisSummary`` object (uploading is done by the caller).
 
     Parameters
     ----------
@@ -523,13 +644,20 @@ def run_analysis_summary(
         summary_obj=summary_obj,
         overwrite=overwrite,
     )
+    return summary_obj
 
-    logger.info("Changing group ownership of project output folder to the 'metatlas' group...")
-    ldt.change_ownership_to_metatlas_group(
-        project_dir_path=summary_obj.paths['project_directory']
-    )
 
-    logger.info(f"Analysis summary procedure complete for RTA{summary_obj.rt_alignment_number} and TGA{summary_obj.analysis_number}!")
+def _upload_analysis_summary(summary_obj: Any, overwrite: bool, project: str, scope: dict[str, Any]) -> None:
+    """Upload the summary outputs to Google Drive if requested, as the tracked ``upload`` step."""
+    if not asm.gdrive_upload_requested(summary_obj):
+        progress.record("targeted", project, "upload", NA, detail="upload_to_gdrive is off", **scope)
+        return
+    logger.info("Uploading outputs to Google Drive...")
+    with progress.step("targeted", project, "upload", **scope) as tracked:
+        result = gdu.copy_outputs_to_google_drive(summary_obj, "ANALYSIS_SUMMARY", overwrite=overwrite)
+        tracked.status = {"done": DONE, "skipped": NA}.get(result.status, FAILED)
+        tracked.detail = result.release_note or result.message
+        tracked.link = result.url
 
 def run_parquet_query(
     project_root: str,

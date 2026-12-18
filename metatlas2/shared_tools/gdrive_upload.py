@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from subprocess import PIPE, Popen
@@ -271,11 +272,27 @@ def upload_standards_outputs(config: dict, annotation_dir: Path, sources: list[P
     logger.info("Standards annotation Drive folder: %s", url)
     return url
 
+@dataclass
+class DriveUploadResult:
+    """Outcome of :func:`copy_outputs_to_google_drive`.
+
+    ``status`` is ``done`` (copied), ``failed`` (upload wanted but not
+    possible: no rclone config, no Drive access, no results folder) or
+    ``skipped`` (turned off). ``release_note`` is the text to paste into the
+    Jira ticket when an analysis summary is released.
+    """
+
+    status: str
+    message: str = ""
+    url: str | None = None
+    release_note: str | None = None
+
+
 def copy_outputs_to_google_drive(
     obj: "RTAlign" | "AnalysisSummary",
     stage: "ANALYSIS_SUMMARY",
     overwrite: bool = False
-) -> None:
+) -> DriveUploadResult:
     """
     Recursively copy the analysis output directory to Google Drive using rclone.
 
@@ -289,18 +306,20 @@ def copy_outputs_to_google_drive(
                         └── <OWNER>-<CHROMATOGRAPHY>_<project_name>/
                             ├── <analysis_name>-<polarity>_<YYYY-MM-DD-HH-MM>/  (ANALYSIS_SUMMARY)
                             └── RT-Alignment_<YYYY-MM-DD-HH-MM>/                (RT_ALIGNMENT)
+
+    Returns a :class:`DriveUploadResult`; rclone copy errors are raised.
     """
     if stage == "ANALYSIS_SUMMARY":
         if obj.override_parameters.get("upload_to_gdrive", True) is False:
             logger.info("upload_to_gdrive parameter is False — skipping upload.")
-            return
+            return DriveUploadResult("skipped", "upload_to_gdrive is False")
 
     fail_suffix = "skipping upload to Google Drive"
 
     config_file = _rclone_config_file()
     if config_file is None:
         logger.warning(f"rclone config file not found — {fail_suffix}.")
-        return
+        return DriveUploadResult("failed", "rclone config file not found")
 
     drive = _get_drive_name_for_id(obj.config.gdrive_subfolder)
     if drive is None:
@@ -309,7 +328,9 @@ def copy_outputs_to_google_drive(
             obj.config.gdrive_subfolder,
             fail_suffix,
         )
-        return
+        return DriveUploadResult(
+            "failed", f"rclone config does not contain Google Drive folder ID {obj.config.gdrive_subfolder!r}"
+        )
 
     has_access, access_err = _has_drive_access(drive)
     if not has_access:
@@ -317,7 +338,7 @@ def copy_outputs_to_google_drive(
         if access_err:
             msg = f"{msg}: {access_err}"
         logger.warning(f"{msg} — {fail_suffix}.")
-        return
+        return DriveUploadResult("failed", msg)
 
     env_user = os.environ.get("USER", "unknown")
     run_folder = (
@@ -337,9 +358,10 @@ def copy_outputs_to_google_drive(
             rt_dest = targeted_subdir / f"RT-Alignment_{date_str}"
             logger.info(f"Uploading RT alignment results: {rt_results_dir} -> {drive}:{rt_dest}")
             _rclone_copy(rt_results_dir, drive, rt_dest, overwrite=overwrite)
-        else:
-            logger.warning(f"rt_alignment_results_dir '{rt_results_dir}' does not exist — skipping RT alignment upload.")
-    elif stage == "ANALYSIS_SUMMARY":
+            return DriveUploadResult("done", f"uploaded to {drive}:{rt_dest}")
+        logger.warning(f"rt_alignment_results_dir '{rt_results_dir}' does not exist — skipping RT alignment upload.")
+        return DriveUploadResult("failed", f"rt_alignment_results_dir {rt_results_dir} does not exist")
+    if stage == "ANALYSIS_SUMMARY":
         tga_results_dir = Path(obj.paths.get("analysis_results_output_dir"))
         if tga_results_dir.is_dir():
             analysis_name = obj.ta.atlas_name if obj.ta else Path(tga_results_dir).name
@@ -349,28 +371,31 @@ def copy_outputs_to_google_drive(
             logger.info(f"Uploading targeted analysis results: {tga_results_dir} -> {drive}:{tga_dest}")
             _rclone_copy(tga_results_dir, drive, tga_dest, overwrite=overwrite)
             url = _drive_path_to_url(drive, tga_dest)
-            if url:
-                logger.info(f"Upload complete: {path_string} ({url})")
-                #display(HTML(f'Upload complete: <a href="{url}">{path_string}</a>'))
-                owner = (getattr(obj, "owner", "") or "").lower()
-                if owner == "jgi":
-                    chromatography = (getattr(obj, "chromatography", "") or "").upper()
-                    polarity_display = (polarity or "").upper()
-                    lines = [
-                        f"Chromatography: {chromatography}",
-                        f"Analysis: {analysis_name}",
-                        f"Polarity: {polarity_display}",
-                        "Comment: ",
-                        "Action: ",
-                        f"Link: {url}",
-                    ]
-                    text = "\n".join(lines)
-                    logger.info(f"JIRA template for analysis release:\n")
-                    display(HTML(
-                        f"<textarea rows='{len(lines)}' cols='120' "
-                        f"style='font-family:monospace;resize:none;border:1px solid #ccc;"
-                        f"padding:6px;background:#f9f9f9;color:black;overflow:hidden' readonly>"
-                        f"{text}</textarea>"
-                    ))
-        else:
-            logger.warning(f"analysis_results_output_dir '{tga_results_dir}' does not exist — skipping targeted analysis upload.")
+            if not url:
+                return DriveUploadResult("done", f"uploaded to {drive}:{tga_dest} (Drive link not found)")
+            logger.info(f"Upload complete: {path_string} ({url})")
+            #display(HTML(f'Upload complete: <a href="{url}">{path_string}</a>'))
+            chromatography = (getattr(obj, "chromatography", "") or "").upper()
+            polarity_display = (polarity or "").upper()
+            lines = [
+                f"Chromatography: {chromatography}",
+                f"Analysis: {analysis_name}",
+                f"Polarity: {polarity_display}",
+                "Comment: ",
+                "Action: ",
+                f"Link: {url}",
+            ]
+            text = "\n".join(lines)
+            owner = (getattr(obj, "owner", "") or "").lower()
+            if owner == "jgi":
+                logger.info(f"JIRA template for analysis release:\n")
+                display(HTML(
+                    f"<textarea rows='{len(lines)}' cols='120' "
+                    f"style='font-family:monospace;resize:none;border:1px solid #ccc;"
+                    f"padding:6px;background:#f9f9f9;color:black;overflow:hidden' readonly>"
+                    f"{text}</textarea>"
+                ))
+            return DriveUploadResult("done", f"uploaded to {drive}:{tga_dest}", url=url, release_note=text)
+        logger.warning(f"analysis_results_output_dir '{tga_results_dir}' does not exist — skipping targeted analysis upload.")
+        return DriveUploadResult("failed", f"analysis_results_output_dir {tga_results_dir} does not exist")
+    return DriveUploadResult("failed", f"unknown upload stage {stage!r}")

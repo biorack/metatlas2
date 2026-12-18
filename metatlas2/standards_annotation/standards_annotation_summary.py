@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 from tqdm.auto import tqdm
 
+import metatlas2.progress as progress
 import metatlas2.shared_tools.logging_config as lcf
 import metatlas2.standards_annotation.standards_annotation_db as sadb
 import metatlas2.shared_tools.file_and_project_format as fpf
@@ -973,10 +974,19 @@ def run_standards_annotation_summary(
         shutil.rmtree(outputs_dir, ignore_errors=True)
         raise
     logger.info(f"Annotation run {run_id} frozen; summary outputs written to {outputs_dir}")
-    if upload_to_gdrive:
-        from metatlas2.shared_tools.gdrive_upload import upload_standards_outputs
-        url = upload_standards_outputs(config, outputs_dir, [outputs_dir])
-        sadb.set_annotation_run_gdrive_url(db_path, run_id, url)
+    url = None
+    try:
+        if upload_to_gdrive:
+            from metatlas2.shared_tools.gdrive_upload import upload_standards_outputs
+            url = upload_standards_outputs(config, outputs_dir, [outputs_dir])
+            sadb.set_annotation_run_gdrive_url(db_path, run_id, url)
+    finally:
+        # The run is frozen whether or not the upload worked.
+        n_compounds = selections_df["compound_name"].nunique() if "compound_name" in selections_df else len(selections_df)
+        progress.record("standards", run_name, "annotation", progress.DONE, link=url,
+                        detail=f"annotation run {run_id} frozen: {n_compounds} compounds"
+                               + ("" if url or not upload_to_gdrive else "; Google Drive upload failed"),
+                        annotation_run_id=run_id)
 
     display(HTML(
         f"<div style='font-size: 20px; font-weight: bold;'>Annotation run {run_id} summarized "

@@ -121,6 +121,7 @@ See [standards_annotation_workflow.md](standards_annotation_workflow.md).
 |---|---|
 | `ingest/` | Raw file conversion (`run_file_conversion`, host-side), mzML → h5 writer (`h5_writer`), LIMS file sync (`run_lims_file_sync`); see [raw_data_ingest.md](raw_data_ingest.md) |
 | `untargeted/` (entry point `untargeted/run_untargeted_pipeline.py`) | Automated untargeted pipeline (LIMS → MZmine → GNPS2 FBMN → zip/Drive); see [untargeted_workflow.md](untargeted_workflow.md) for the module map |
+| `progress/` (entry point `progress/run_progress.py`) | Progress events recorded by every workflow (`events.record` / `events.step`), folded into `state.json` and synced to the "Metabolomics_Tracking" sheet (`sheet.py`); see [progress_tracking.md](progress_tracking.md) |
 
 ---
 

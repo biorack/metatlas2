@@ -42,6 +42,7 @@ import matplotlib.gridspec as gridspec
 import numpy as np
 import pandas as pd
 
+import metatlas2.progress as progress
 import metatlas2.shared_tools.file_and_project_format as fpf
 import metatlas2.shared_tools.lcmsruns_tools as lrt
 import metatlas2.shared_tools.logging_config as lcf
@@ -97,15 +98,20 @@ def run_reverse_rt_align(
         log_file=str(log_dir / "reverse_rt_align.log"),
         log_to_stdout=True,
         reconfigure_existing=False,
-    ):
+    ), progress.step("standards", config["project"]["standards_run_name"], "rt_alignment",
+                     annotation_run_id=int(annotation_run_id)) as align_step:
         logger.info("Reverse RT alignment starting for config: %s", config_path)
         alignment_run_id, alignment_dir = run_reverse_rt_alignment(
             config_path, db_path, output_root / "outputs", annotation_run_id,
             skip_rt_alignment=skip_rt_alignment,
         )
+        align_step.scope["alignment_run_id"] = int(alignment_run_id)
+        align_step.detail = (f"alignment run {alignment_run_id} of annotation run {annotation_run_id}"
+                             + (" (skipped: measured RTs copied unaligned)" if skip_rt_alignment else ""))
         if upload_to_gdrive:
             url = upload_standards_outputs(config, alignment_dir.parent, [alignment_dir])
             set_alignment_run_gdrive_url(db_path, alignment_run_id, url)
+            align_step.link = url
 
     display(HTML(
         f"<div style='font-size: 20px; font-weight: bold;'>Alignment run {alignment_run_id} "
