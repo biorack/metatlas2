@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import stat
 from pathlib import Path
 
 import pytest
@@ -81,6 +82,16 @@ def test_sync_skips_when_locked(fake: FakeBackend, _progress_events_in_tmp: Path
         fcntl.flock(held, fcntl.LOCK_EX)
         assert rp.main(["sync"]) == 0
     assert "Another progress sync is running" in capsys.readouterr().out
+
+
+def test_first_sync_creates_a_shared_folder(fake: FakeBackend, tmp_path: Path,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "data" / "progress"
+    monkeypatch.setenv("METATLAS2_PROGRESS_DIR", str(root))
+    assert rp.main(["sync"]) == 0
+    assert stat.S_IMODE(root.stat().st_mode) == 0o2775
+    assert stat.S_IMODE((root / "sync.lock").stat().st_mode) == 0o664
+    assert stat.S_IMODE((root / "state.json").stat().st_mode) == 0o664
 
 
 def test_sync_all_rewrites_deleted_rows(fake: FakeBackend) -> None:
