@@ -138,6 +138,47 @@ def canonical_polarity(polarity: str) -> str:
         return canonical_lc.title()
     return canonical_lc
 
+# Controlled vocabulary of the centralized atlas sheet and MS/MS references.
+ATLAS_CHROMATOGRAPHIES: tuple[str, ...] = ("C18", "HILIC", "LIPID")
+ATLAS_POLARITIES: tuple[str, ...] = ("positive", "negative")
+_ATLAS_POLARITY: dict[str, str] = {"pos": "positive", "neg": "negative"}
+
+
+def atlas_chromatography(chrom: str) -> str:
+    """Return the controlled centralized-atlas chromatography: ``C18``, ``HILIC`` or ``LIPID``.
+
+    Aliases and case are resolved (``"HILICZ"``/``"hilic"`` → ``"HILIC"``,
+    ``"C18-EP"`` → ``"C18"``).
+
+    Raises:
+        ValueError: If *chrom* is not one of :data:`ATLAS_CHROMATOGRAPHIES` or an alias.
+    """
+    text = "" if chrom is None else str(chrom).strip()
+    value = normalize_chromatography(text).upper()
+    if value not in ATLAS_CHROMATOGRAPHIES:
+        raise ValueError(
+            f"Chromatography {chrom!r} is not one of {', '.join(ATLAS_CHROMATOGRAPHIES)} (or an alias)"
+        )
+    return value
+
+
+def atlas_polarity(polarity: str) -> str:
+    """Return the controlled centralized-atlas polarity: ``positive`` or ``negative``.
+
+    Aliases and case are resolved (``"POS"`` → ``"positive"``, ``"NEG"`` → ``"negative"``).
+
+    Raises:
+        ValueError: If *polarity* is not one of :data:`ATLAS_POLARITIES` or an alias.
+    """
+    text = "" if polarity is None else str(polarity).strip()
+    value = _ATLAS_POLARITY.get(_POLARITY_MAP.get(text.lower(), ""))
+    if value is None:
+        raise ValueError(
+            f"Polarity {polarity!r} is not one of {', '.join(ATLAS_POLARITIES)} (or POS/NEG)"
+        )
+    return value
+
+
 def parse_file_name(filename: str):
     """Parse a filename and return a dict of named capture groups.
 

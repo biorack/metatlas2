@@ -1260,6 +1260,7 @@ def test_deposit_sheet_all_existing_does_not_append_or_sort(monkeypatch):
 @pytest.mark.parametrize("force_add", [True, False])
 def test_deposit_sheet_rejects_mismatched_header(monkeypatch, force_add):
     atlas = pd.DataFrame([[""] * len(deposit.ATLAS_COLUMNS)], columns=deposit.ATLAS_COLUMNS)
+    atlas[["chromatography", "polarity"]] = ["HILIC", "positive"]
     sheet = Mock()
     sheet.row_values.return_value = [column for column in deposit.ATLAS_COLUMNS if column != "chem_source"]
     spreadsheet = Mock()
@@ -1269,6 +1270,65 @@ def test_deposit_sheet_rejects_mismatched_header(monkeypatch, force_add):
         deposit.deposit_atlas_to_google_sheet(atlas, force_add=force_add)
     sheet.append_rows.assert_not_called()
     spreadsheet.batch_update.assert_not_called()
+
+
+def test_deposit_sheet_writes_controlled_vocabulary_and_matches_legacy_rows(monkeypatch):
+    """HILICZ/NEG input is written as HILIC/negative, and an existing HILICZ
+    sheet row is recognized as the same identity as a new HILIC row."""
+    atlas = pd.DataFrame([[""] * len(deposit.ATLAS_COLUMNS) for _ in range(3)], columns=deposit.ATLAS_COLUMNS)
+    atlas["label"] = ["existing", "new", "new"]
+    atlas["inchi_key"] = ["existing", "new", "new"]
+    atlas["adduct"] = "[M-H]-"
+    atlas["chromatography"] = ["HILIC", "HILICZ", "c18"]
+    atlas["polarity"] = ["negative", "NEG", "neg"]
+    sheet = Mock(id=123)
+    sheet.row_values.return_value = deposit.ATLAS_COLUMNS
+    existing_row = [""] * len(deposit.ATLAS_COLUMNS)
+    existing_row[deposit.ATLAS_COLUMNS.index("label")] = "existing"
+    existing_row[deposit.ATLAS_COLUMNS.index("inchi_key")] = "existing"
+    existing_row[deposit.ATLAS_COLUMNS.index("adduct")] = "[M-H]-"
+    existing_row[deposit.ATLAS_COLUMNS.index("chromatography")] = "HILICZ"
+    existing_row[deposit.ATLAS_COLUMNS.index("polarity")] = "negative"
+    sheet.get_all_values.return_value = [deposit.ATLAS_COLUMNS, existing_row]
+    spreadsheet = Mock()
+    monkeypatch.setattr(deposit, "open_centralized_atlas_worksheet", lambda **_: (spreadsheet, sheet))
+
+    outcomes = deposit.deposit_atlas_to_google_sheet(atlas)
+
+    assert outcomes == ["skipped_duplicate", "appended", "appended"]
+    appended = sheet.append_rows.call_args.args[0]
+    chrom, pol = deposit.ATLAS_COLUMNS.index("chromatography"), deposit.ATLAS_COLUMNS.index("polarity")
+    assert [(row[chrom], row[pol]) for row in appended] == [("HILIC", "negative"), ("C18", "negative")]
+    assert atlas["chromatography"].tolist() == ["HILIC", "HILICZ", "c18"]  # input not modified
+
+
+@pytest.mark.parametrize("column,value,message", [
+    ("chromatography", "RPLC", "Chromatography"),
+    ("chromatography", "", "Chromatography"),
+    ("polarity", "FPS", "Polarity"),
+])
+def test_deposit_sheet_rejects_values_outside_vocabulary(monkeypatch, column, value, message):
+    atlas = pd.DataFrame([[""] * len(deposit.ATLAS_COLUMNS)], columns=deposit.ATLAS_COLUMNS)
+    atlas[["chromatography", "polarity"]] = ["HILIC", "positive"]
+    atlas[column] = value
+    opened = Mock()
+    monkeypatch.setattr(deposit, "open_centralized_atlas_worksheet", opened)
+    with pytest.raises(ValueError, match=message):
+        deposit.deposit_atlas_to_google_sheet(atlas)
+    opened.assert_not_called()
+
+
+def test_build_deposit_entries_uses_controlled_vocabulary():
+    source = pd.DataFrame([{
+        "peak_uid": "p", "peak_label": "A (peak1)", "compound_name": "A", "inchi_key": "key",
+        "smiles": "CCO", "inchi": "", "adduct": "[M-H]-", "polarity": "NEG", "chromatography": "HILICZ",
+        "mz_theoretical": 45.0, "rt_peak_aligned": 2.0, "rt_min_aligned": 1.5, "rt_max_aligned": 2.5,
+        "filename": "file.h5", "ms2_scans": [],
+    }])
+    atlas, _ = deposit.build_deposit_entries(source)
+    assert atlas[["chromatography", "polarity"]].values.tolist() == [["HILIC", "negative"]]
+    with pytest.raises(ValueError, match="A \\(peak1\\): Chromatography 'RPLC'"):
+        deposit.build_deposit_entries(source.assign(chromatography="RPLC"))
 
 
 MS2_TEMPLATE = ("20260720_JGI_PLM-RS_512633_SorghSwg_final_EXP120B_HILICZ_"
@@ -1491,6 +1551,28 @@ def test_deposit_reads_back_edits_and_records_exact_deposit(deposit_project):
     assert db.get_deposit(p.db, 1)["status"] == "deposited"
 
 
+def test_deposit_normalizes_vocabulary_aliases_in_edited_previews(deposit_project):
+    p = deposit_project
+    run_atlas_and_msms_deposit("config", 1, 1, dry_run=True)
+    directory = p.deposit_dir(1)
+    atlas_path, msms_path = directory / "Atlas_Deposit_run.csv", directory / "MsmsRefs_Deposit_run.tab"
+    _write_preview(_read_preview(atlas_path).assign(chromatography=["c18", "C18-EP"], polarity=["POS", "pos"]),
+                   atlas_path)
+    _write_preview(_read_preview(msms_path).assign(polarity="POS"), msms_path)
+
+    run_atlas_and_msms_deposit("config", 1, 1, dry_run=False)
+
+    sent = p.sheet.call_args.args[0]
+    assert sent["chromatography"].tolist() == ["C18", "C18"]
+    assert sent["polarity"].tolist() == ["positive", "positive"]
+    final_atlas, final_msms = db.load_deposit_rows(p.db, 1, "final")
+    assert final_atlas["change_status"].tolist() == ["unchanged", "unchanged"]
+    assert final_msms["polarity"].tolist() == ["positive", "positive"]
+    assert db.load_deposit_changes(p.db, 1).empty
+    final_file = pd.read_csv(directory / "Atlas_Deposit_run.final.csv")
+    assert final_file["chromatography"].tolist() == ["C18", "C18"]
+
+
 @pytest.mark.parametrize("target,edit,message", [
     ("msms", lambda f: f.assign(spectrum="[[1], []]"), "spectrum"),
     ("msms", lambda f: f.assign(spectrum="[[], []]"), "empty"),
@@ -1500,7 +1582,9 @@ def test_deposit_reads_back_edits_and_records_exact_deposit(deposit_project):
     ("atlas", lambda f: f.drop(columns="tags"), "missing columns"),
     ("atlas", lambda f: f.assign(extra="x"), "unexpected columns"),
     ("atlas", lambda f: f.assign(rt_min="9"), "rt_min <= rt_peak"),
-    ("atlas", lambda f: f.assign(polarity="POS"), "polarity"),
+    ("atlas", lambda f: f.assign(polarity="FPS"), "Polarity 'FPS'"),
+    ("atlas", lambda f: f.assign(chromatography="RPLC"), "Chromatography 'RPLC'"),
+    ("msms", lambda f: f.assign(polarity="both"), "Polarity 'both'"),
     ("atlas", lambda f: f.assign(inchi_key=""), "inchi_key is required"),
 ])
 def test_deposit_rejects_invalid_edits_without_changing_db(deposit_project, target, edit, message):
@@ -2121,7 +2205,7 @@ def test_prod_removed_outside_rt_window(monkeypatch):
     warnings = []
     monkeypatch.setattr(deposit.logger, "warning", lambda message, *args: warnings.append(message % args))
     rows = [
-        ("HILICZ", 0.79, "EMA;production"), ("HILICZ", 0.8, "EMA;production"),
+        ("HILIC", 0.79, "EMA;production"), ("HILIC", 0.8, "EMA;production"),
         ("HILICZ", 17.5, "x;production;EMA"), ("HILICZ", 17.6, "x;production;EMA"),
         ("C18", 0.49, "EMA;production"), ("C18", 10.0, "EMA;production"),
         ("C18", 10.01, "EMA;production"), ("C18", 12.0, "EMA"), ("OTHER", 50.0, "EMA;production"),

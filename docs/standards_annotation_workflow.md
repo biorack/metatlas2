@@ -191,7 +191,7 @@ plus `production` if it was flagged **prod** in the GUI. These are separate from
 `RT_ALIGNMENT.<chrom>.ATLAS.tags`. Both columns can still be edited manually in
 the atlas preview before uploading. As a final check before upload (non-dry-run
 deposit), `production` is removed, with a warning, from any atlas row whose
-`rt_peak` is outside its chromatography's window: HILICZ 0.8–17.5 min, C18
+`rt_peak` is outside its chromatography's window: HILIC 0.8–17.5 min, C18
 0.5–10.0 min.
 
 The `GDRIVE.root_folder_id` parameter is pre-set to the ID of the shared
@@ -515,9 +515,13 @@ preview of the alignment run is used (pass `deposit_id=K` to the deposit call
 to choose a different stored preview from the latest one). The cell:
 
 1. Reads the preview files back and validates them (columns, required values,
-   polarity, numeric RTs with `rt_min <= rt_peak <= rt_max`, spectra, unique
-   IDs and `sa_entry_id`s). Invalid files stop the deposit with nothing
-   changed.
+   chromatography and polarity, numeric RTs with `rt_min <= rt_peak <= rt_max`,
+   spectra, unique IDs and `sa_entry_id`s). Invalid files stop the deposit with
+   nothing changed. Chromatography and polarity are put in the centralized
+   atlas's controlled vocabulary: chromatography `C18`, `HILIC` or `LIPID`
+   (aliases such as `HILICZ`, `hilic` or `C18-EP` are converted), polarity
+   `positive` or `negative` (`POS`/`NEG` are converted). Any other value stops
+   the deposit.
 2. Compares them to the generated preview and records every edited value,
    added row, and removed row in the project database and in
    `deposit_changes.csv`.
@@ -544,7 +548,9 @@ the expected schema. Rows with duplicate `(label, inchi_key, adduct, chromatogra
 identities are warned about and skipped, including duplicates in the input, or
 set `FORCE_ADD = True` and rerun the parameters cell to append them anyway.
 `FORCE_ADD = True` also imports MS/MS spectra whose InChIKey/adduct pair already
-exists in the main database. The entire
+exists in the main database. Chromatography and polarity are compared in the
+controlled vocabulary, so an existing `HILICZ` sheet row matches a new `HILIC`
+row. The entire
 data portion is then sorted by `rt_peak`. Append and sort are separate requests. If
 sorting fails or an append response is lost, inspect the sheet before retrying
 to avoid duplicate rows. Confirm the new rows and values in the sheet.

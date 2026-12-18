@@ -40,7 +40,12 @@ from metatlas2.shared_tools.atlas_sheet import (
     open_centralized_atlas_worksheet,
 )
 from metatlas2.shared_tools.chem_info import inchi_or_smiles_to_molecule
-from metatlas2.shared_tools.file_and_project_format import msms_reference_file_metadata
+from metatlas2.shared_tools.file_and_project_format import (
+    atlas_chromatography,
+    atlas_polarity,
+    msms_reference_file_metadata,
+    normalize_chromatography,
+)
 from metatlas2.shared_tools.logging_config import get_logger
 from metatlas2.standards_annotation import standards_annotation_db as sadb
 from metatlas2.standards_annotation.standards_annotation_db import (
@@ -60,9 +65,10 @@ from metatlas2.standards_annotation.standards_annotation_tools import (
 
 logger = get_logger("deposit_ref_standards_atlas_and_msms_refs")
 
-# Allowed rt_peak window (min) per chromatography for production atlas rows.
+# Allowed rt_peak window (min) per chromatography for production atlas rows,
+# keyed by the controlled atlas chromatography (see ``atlas_chromatography``).
 PROD_RT_WINDOWS: dict[str, tuple[float, float]] = {
-    "HILICZ": (0.8, 17.5),
+    "HILIC": (0.8, 17.5),
     "C18": (0.5, 10.0),
 }
 
@@ -247,9 +253,11 @@ def build_deposit_entries(source: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFr
         label = _text(row["peak_label"])
         smiles, inchi = _text(row.get("smiles")), _text(row.get("inchi"))
         formula, exact_mass = _structure_info(smiles, inchi, label)
-        polarity = {"POS": "positive", "NEG": "negative"}.get(_text(row["polarity"]).upper())
-        if polarity is None:
-            raise ValueError(f"Invalid polarity for {label}: {row['polarity']!r}")
+        try:
+            polarity = atlas_polarity(_text(row["polarity"]))
+            chromatography = atlas_chromatography(_text(row["chromatography"]))
+        except ValueError as exc:
+            raise ValueError(f"{label}: {exc}") from exc
         notes = "; ".join(
             note.strip() for note in (_text(row.get("analyst_notes")), _text(row.get("annotation_notes")))
             if note.strip()
@@ -263,7 +271,7 @@ def build_deposit_entries(source: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFr
             "rt_peak": _number(row["rt_peak_aligned"], "aligned RT peak", row_number),
             "rt_min": _number(row["rt_min_aligned"], "aligned RT min", row_number),
             "rt_max": _number(row["rt_max_aligned"], "aligned RT max", row_number),
-            "mz_tolerance": 5.0, "chromatography": _text(row["chromatography"]), "polarity": polarity,
+            "mz_tolerance": 5.0, "chromatography": chromatography, "polarity": polarity,
             "identification_notes": notes, "chem_source": _text(row.get("chem_source")),
             "lcmsrun_source": Path(_text(row["filename"])).name,
             "date_created": date, "date_modified": date, "tags": final_peak_tags(row.get("input_tags"), _flag(row.get("ema_prod"))),
@@ -319,7 +327,7 @@ def enforce_prod_rt_windows(atlas: pd.DataFrame) -> pd.DataFrame:
     """
     atlas = atlas.copy()
     for index, row in atlas.iterrows():
-        window = PROD_RT_WINDOWS.get(_text(row["chromatography"]).strip().upper())
+        window = PROD_RT_WINDOWS.get(normalize_chromatography(_text(row["chromatography"]).strip()).upper())
         tags = split_tags(row["tags"])
         if window is None or PROD_TAG not in tags:
             continue
@@ -473,8 +481,11 @@ def _parse_atlas(frame: pd.DataFrame, path: Path) -> pd.DataFrame:
         for column in ("label", "inchi_key", "adduct", "chromatography"):
             if not row[column]:
                 raise ValueError(f"{path.name} row {row_number}: {column} is required")
-        if row["polarity"] not in {"positive", "negative"}:
-            raise ValueError(f"{path.name} row {row_number}: polarity must be positive or negative")
+        try:
+            row["chromatography"] = atlas_chromatography(row["chromatography"])
+            row["polarity"] = atlas_polarity(row["polarity"])
+        except ValueError as exc:
+            raise ValueError(f"{path.name} row {row_number}: {exc}") from exc
         for column, sql_type in ATLAS_COLUMN_TYPES.items():
             if sql_type == "DOUBLE":
                 row[column] = _number(row[column], column, row_number)
@@ -493,8 +504,10 @@ def _parse_msms(frame: pd.DataFrame, path: Path) -> pd.DataFrame:
         row = {c: raw[c].strip() for c in raw}
         if not row["inchi_key"]:
             raise ValueError(f"{path.name} row {row_number}: inchi_key is required")
-        if row["polarity"] not in {"positive", "negative"}:
-            raise ValueError(f"{path.name} row {row_number}: polarity must be positive or negative")
+        try:
+            row["polarity"] = atlas_polarity(row["polarity"])
+        except ValueError as exc:
+            raise ValueError(f"{path.name} row {row_number}: {exc}") from exc
         if not row["collision_energy"]:
             raise ValueError(f"{path.name} row {row_number}: collision_energy is required")
         spectrum = _spectrum(row["spectrum"], row["sa_ce_label"] or "MS/MS", row_number)
@@ -792,8 +805,29 @@ def _import_msms(
     return outcomes, ref_uids
 
 
+_IDENTITY_VOCABULARY = {"chromatography": atlas_chromatography, "polarity": atlas_polarity}
+
+
+def _identity_value(column: str, value: Any) -> str:
+    """One row-identity value; chromatography and polarity in the controlled
+    vocabulary, so legacy sheet rows (``HILICZ``) match new ones (``HILIC``)."""
+    text = _text(value).strip()
+    to_vocabulary = _IDENTITY_VOCABULARY.get(column)
+    if to_vocabulary is None:
+        return text
+    try:
+        return to_vocabulary(text)
+    except ValueError:
+        return text  # an existing sheet value outside the vocabulary: compare as written
+
+
 def deposit_atlas_to_google_sheet(atlas: pd.DataFrame, force_add: bool = False) -> list[str]:
     """Append atlas rows to complete_atlas and sort its data by rt_peak.
+
+    Chromatography and polarity are written in the controlled vocabulary
+    (``C18``/``HILIC``/``LIPID``, ``positive``/``negative``); a row with any other
+    value stops the upload before the sheet is opened. Duplicate detection
+    resolves existing sheet rows the same way.
 
     An append and the subsequent sort are separate operations. If the sort
     fails, the rows have already been appended and must not be appended again.
@@ -805,6 +839,12 @@ def deposit_atlas_to_google_sheet(atlas: pd.DataFrame, force_add: bool = False) 
         raise ValueError("Cannot deposit an empty atlas.")
     if atlas.columns.tolist() != ATLAS_COLUMNS:
         raise ValueError("Atlas columns do not match the expected atlas schema.")
+    atlas = atlas.copy()
+    for column, to_vocabulary in _IDENTITY_VOCABULARY.items():
+        try:
+            atlas[column] = atlas[column].map(lambda value, convert=to_vocabulary: convert(_text(value)))
+        except ValueError as exc:
+            raise ValueError(f"Nothing was appended to the centralized atlas: {exc}") from exc
 
     spreadsheet, sheet = open_centralized_atlas_worksheet(
         spreadsheet_id=ATLAS_SPREADSHEET,
@@ -819,12 +859,15 @@ def deposit_atlas_to_google_sheet(atlas: pd.DataFrame, force_add: bool = False) 
         existing_rows = sheet.get_all_values()[1:]
         column_indices = [ATLAS_COLUMNS.index(column) for column in ATLAS_ROW_IDENTITY]
         existing_keys = {
-            tuple((row + [""] * len(ATLAS_COLUMNS))[index].strip() for index in column_indices)
+            tuple(
+                _identity_value(column, (row + [""] * len(ATLAS_COLUMNS))[index])
+                for column, index in zip(ATLAS_ROW_IDENTITY, column_indices)
+            )
             for row in existing_rows
             if any(value.strip() for value in row)
         }
-        input_keys = atlas[ATLAS_ROW_IDENTITY].fillna("").astype(str).apply(
-            lambda row: tuple(value.strip() for value in row), axis=1
+        input_keys = atlas[ATLAS_ROW_IDENTITY].apply(
+            lambda row: tuple(_identity_value(column, row[column]) for column in ATLAS_ROW_IDENTITY), axis=1
         )
         duplicates = input_keys.isin(existing_keys) | input_keys.duplicated(keep="first")
         for identity in sorted(set(input_keys[duplicates])):
