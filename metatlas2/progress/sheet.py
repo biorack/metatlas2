@@ -7,8 +7,9 @@ Custom and Standards. Every column has an owner:
 * ``H``: human. The sync never writes it.
 * ``H*``: human, but the sync writes it at specific moments: when the row is
   created, and for a few transitions (``in_user_folder`` na→no when Upload
-  turns done; Reviewed/Review not-ready→ready-for-review; Type and Rollup
-  when a row moves between Targeted and Custom or a newer RTA/TGA appears).
+  turns done; the review columns not-ready→ready-for-review; Type and Rollup
+  when a row moves between Targeted and Custom or a newer RTA/TGA appears;
+  a ticket number typed in the Projects tab's Jira column becomes a link).
 
 Columns are found by header name, so people may reorder them or add their
 own. Rows are matched by key columns. The sync only creates or updates rows
@@ -24,10 +25,19 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Protocol
 
+import re
+
 import metatlas2.progress.config as pcfg
 import metatlas2.shared_tools.logging_config as lcf
 from metatlas2.progress.events import DONE, FAILED, IN_PROGRESS, NA, NOT_STARTED, STATUSES
-from metatlas2.progress.state import POLARITIES, ProgressState, TargetedRow, parse_project_name, run_key
+from metatlas2.progress.state import (
+    POLARITIES,
+    UNTARGETED_PROJECT_STEPS,
+    ProgressState,
+    TargetedRow,
+    parse_project_name,
+    run_key,
+)
 
 logger = lcf.get_logger("progress.sheet")
 
@@ -42,6 +52,8 @@ DATE = "date"
 
 REVIEW_CHOICES = ("not-ready", "ready-for-review", "reviewed", "changes-requested")
 IN_USER_FOLDER_CHOICES = ("yes", "no", "na")
+RESULTS_SENT_CHOICES = ("yes", "no", "na")
+PRIORITY_CHOICES = ("high", "medium", "low", "na")
 TYPE_CHOICES = ("standard", "custom")
 NOT_READY, READY_FOR_REVIEW = REVIEW_CHOICES[0], REVIEW_CHOICES[1]
 
@@ -58,6 +70,8 @@ VALUE_COLORS = {
     "ready-for-review": ("#e6cff2", "#5a3286"),
     "changes-requested": ("#ffcfc9", "#b10202"),
     "not-ready": ("#e6e6e6", "#3d3d3d"),
+    "high": ("#ffcfc9", "#b10202"),
+    "medium": ("#ffe5a0", "#473821"),
     "custom": ("#e6cff2", "#5a3286"),
     "standard": ("#e6e6e6", "#3d3d3d"),
 }
@@ -97,51 +111,53 @@ def _status_col(name: str) -> Column:
     return Column(name, "M", STATUS, STATUSES, 105)
 
 
+#: Projects columns written by the sync at specific moments (see :meth:`_Sync.update_projects`).
+PROJECT_REVIEW = "Targ/Untarg Review"
+RESULTS_SENT = "Results sent to user"
+
 PROJECTS_SPEC = TabSpec(pcfg.TAB_PROJECTS, ("Project",), (
-    Column("Jira", "H", width=90),
-    Column("Project", width=430),
+    Column("Jira", "H*", width=45),
+    Column("Priority", "H*", CHOICE, PRIORITY_CHOICES, 75),
+    Column("Project", width=538),
     Column("Owner", width=65),
     Column("Acquired", width=90),
     Column("Proposal", width=85),
-    Column("PI", "H", width=110),
+    Column("PI", "H*", width=37),
     Column("Chrom", width=85),
     _status_col("Untargeted"),
+    Column("Untargeted detail", width=150),
     _status_col("Targeted"),
     Column("Targeted detail", width=260),
+    Column(PROJECT_REVIEW, "H*", CHOICE, REVIEW_CHOICES, 135),
     _status_col("Custom Analysis"),
     Column("Custom detail", width=260),
-    Column("Reviewed", "H*", CHOICE, REVIEW_CHOICES, 135),
-    Column("Results sent", "H", DATE, width=100),
+    Column(RESULTS_SENT, "H*", CHOICE, RESULTS_SENT_CHOICES, 105),
     Column("Notes", "H", width=260),
     Column("Pending tasks", "H", width=260),
     Column("Updated", width=130),
 ))
 
-UNTARGETED_SPEC = TabSpec(pcfg.TAB_UNTARGETED, ("Project",), (
-    Column("Jira", "H*", FORMULA, width=90),
+UNTARGETED_SPEC = TabSpec(pcfg.TAB_UNTARGETED, ("Project", "Polarity"), (
+    Column("Jira", "H*", FORMULA, width=45),
     Column("Project", width=430),
     Column("Owner", width=65),
-    _status_col("MZmine NEG"),
-    _status_col("MZmine POS"),
-    _status_col("FBMN NEG"),
-    _status_col("FBMN POS"),
-    _status_col("EB NEG"),
-    _status_col("EB POS"),
+    Column("Polarity", width=70),
+    _status_col("MZmine"),
+    _status_col("FBMN"),
+    _status_col("EB"),
     _status_col("GNPS2 download"),
     _status_col("Upload"),
     Column("in_user_folder", "H*", CHOICE, IN_USER_FOLDER_CHOICES, 105),
-    Column("FBMN NEG link", kind=LINK, width=90),
-    Column("FBMN POS link", kind=LINK, width=90),
-    Column("EB NEG link", kind=LINK, width=90),
-    Column("EB POS link", kind=LINK, width=90),
-    Column("Results link", kind=LINK, width=90),
+    Column("FBMN link", kind=LINK, width=90),
+    Column("EB link", kind=LINK, width=90),
+    Column("Gdrive link", kind=LINK, width=90),
     Column("Updated", width=130),
 ))
 
 
 def _targeted_spec(name: str) -> TabSpec:
     return TabSpec(name, ("Project", "RTA", "TGA", "Polarity", "Atlas"), (
-        Column("Jira", "H*", FORMULA, width=90),
+        Column("Jira", "H*", FORMULA, width=45),
         Column("Project", width=430),
         Column("Chrom", width=85),
         Column("RTA", kind=NUMBER, width=50),
@@ -167,19 +183,21 @@ TARGETED_SPEC = _targeted_spec(pcfg.TAB_TARGETED)
 CUSTOM_SPEC = _targeted_spec(pcfg.TAB_CUSTOM)
 
 STANDARDS_SPEC = TabSpec(pcfg.TAB_STANDARDS, ("Run name",), (
+    Column("Jira", "H*", FORMULA, width=45),
     Column("Run name", width=320),
+    Column("Project", width=430),
     Column("Analyst", width=90),
     _status_col("Setup"),
     _status_col("Annotation"),
-    Column("Review", "H*", CHOICE, REVIEW_CHOICES, 135),
+    Column("Annotation Review", "H*", CHOICE, REVIEW_CHOICES, 135),
     _status_col("RT align"),
-    _status_col("Deposit preview"),
+    Column("Deposit Review", "M", STATUS, STATUSES, 116),
     _status_col("Deposit"),
-    Column("Annotation run", kind=NUMBER, width=95),
+    Column("Annotation version", width=119),
     Column("Results link", kind=LINK, width=90),
     Column("Updated", width=130),
-    Column("Jira", "H", width=90),
-    Column("Notes", "H", width=260),
+    Column("Reviewer Notes", "H", width=260),
+    Column("Other Notes", "H", width=260),
 ))
 
 TAB_SPECS = (PROJECTS_SPEC, UNTARGETED_SPEC, TARGETED_SPEC, CUSTOM_SPEC, STANDARDS_SPEC)
@@ -192,11 +210,18 @@ TARGETED_STEP_COLUMNS = (
 )
 STANDARDS_STEP_COLUMNS = (
     ("Setup", "setup"), ("Annotation", "annotation"), ("RT align", "rt_alignment"),
-    ("Deposit preview", "deposit_preview"), ("Deposit", "deposit"),
+    ("Deposit Review", "deposit_preview"), ("Deposit", "deposit"),
 )
-UNTARGETED_STATUS_COLUMNS = (
-    "MZmine NEG", "MZmine POS", "FBMN NEG", "FBMN POS", "EB NEG", "EB POS", "GNPS2 download", "Upload",
+#: Status columns of the Untargeted tab, and the per-polarity step they show.
+UNTARGETED_POLARITY_COLUMNS = (
+    ("MZmine", "mzmine"), ("FBMN", "fbmn"), ("EB", "eb"), ("GNPS2 download", "gnps2_download"),
 )
+UNTARGETED_STATUS_COLUMNS = tuple(c for c, _ in UNTARGETED_POLARITY_COLUMNS) + ("Upload",)
+#: Untargeted steps counted by the Projects tab's "Untargeted detail" ("NEG: 2/3").
+UNTARGETED_DETAIL_COLUMNS = ("MZmine", "FBMN", "EB")
+#: Text columns that are clipped instead of wrapped, so rows stay one line high.
+CLIPPED_COLUMNS = ("Release note", "Untargeted detail", "Targeted detail", "Custom detail", "Notes",
+                   "Pending tasks", "Reviewer Notes", "Other Notes")
 
 
 # ---------------------------------------------------------------------------
@@ -250,6 +275,22 @@ def hyperlink(url: str | None, label: str = "open") -> str:
     return f'=HYPERLINK("{url.replace(chr(34), chr(34) * 2)}","{label}")'
 
 
+_JIRA_NUMBER = re.compile(r"^\s*(?:USA)?[\s-]*(\d+)\s*$", re.IGNORECASE)
+
+
+def jira_link(value: Any) -> str | None:
+    """A typed ticket number (``374`` or ``USA-374``) as a link to the issue; None for anything else."""
+    if isinstance(value, bool):
+        return None
+    match = _JIRA_NUMBER.match(norm(value))
+    return f'=HYPERLINK("{pcfg.JIRA_ISSUE_URL}{match[1]}","{match[1]}")' if match else None
+
+
+def is_jira_formula(value: Any) -> bool:
+    """Whether a Jira cell holds the lookup formula the sync wrote (not a value typed over it)."""
+    return isinstance(value, str) and value.startswith("=") and "XLOOKUP(" in value.upper()
+
+
 def col_letter(index: int) -> str:
     """0-based column index -> A1 letters."""
     letters = ""
@@ -301,27 +342,30 @@ class Desired:
     notes: dict[str, str] = field(default_factory=dict)
 
 
-def untargeted_desired(project: str, entry: dict[str, Any]) -> Desired:
+def untargeted_desired(project: str, entry: dict[str, Any]) -> list[Desired]:
+    """One row per polarity. Upload (one zip per project) is shown on both rows."""
     steps = entry["steps"]
-    values: dict[str, Any] = {"Project": project, "Owner": parse_project_name(project)["owner"]}
-    notes: dict[str, str] = {}
-    for label, step in (("MZmine", "mzmine"), ("FBMN", "fbmn"), ("EB", "eb")):
-        for pol in POLARITIES:
-            rec = steps.get(f"{step}:{pol}")
-            values[f"{label} {pol}"] = _status(rec)
-            notes[f"{label} {pol}"] = _note(rec)
-            if label in ("FBMN", "EB"):
-                values[f"{label} {pol} link"] = hyperlink((rec or {}).get("link"))
-    downloads = {pol: steps.get(f"gnps2_download:{pol}") for pol in POLARITIES}
-    present = [r for r in downloads.values() if r]
-    values["GNPS2 download"] = rollup(_status(r) for r in downloads.values()) if present else NOT_STARTED
-    notes["GNPS2 download"] = "\n\n".join(_note(r, pol) for pol, r in downloads.items() if r)
     upload = steps.get("upload")
-    values["Upload"] = _status(upload)
-    notes["Upload"] = _note(upload)
-    values["Results link"] = hyperlink((upload or {}).get("link"))
-    values["Updated"] = local_time((_latest(steps.values()) or {}).get("ts", ""))
-    return Desired(pcfg.TAB_UNTARGETED, (project,), values, notes)
+    project_recs = [steps.get(step) for step in UNTARGETED_PROJECT_STEPS]
+    out = []
+    for pol in POLARITIES:
+        values: dict[str, Any] = {"Project": project, "Owner": parse_project_name(project)["owner"],
+                                  "Polarity": pol}
+        notes: dict[str, str] = {}
+        recs = []
+        for col, step in UNTARGETED_POLARITY_COLUMNS:
+            rec = steps.get(f"{step}:{pol}")
+            recs.append(rec)
+            values[col] = _status(rec)
+            notes[col] = _note(rec)
+            if col in ("FBMN", "EB"):
+                values[f"{col} link"] = hyperlink((rec or {}).get("link"))
+        values["Upload"] = _status(upload)
+        notes["Upload"] = _note(upload)
+        values["Gdrive link"] = hyperlink((upload or {}).get("link"))
+        values["Updated"] = local_time((_latest(recs + project_recs) or {}).get("ts", ""))
+        out.append(Desired(pcfg.TAB_UNTARGETED, (project, pol), values, notes))
+    return out
 
 
 def targeted_desired(row: TargetedRow) -> Desired:
@@ -349,16 +393,27 @@ def targeted_desired(row: TargetedRow) -> Desired:
     return Desired(tab, key, values, notes)
 
 
+def annotation_version(entry: dict[str, Any]) -> str:
+    """``N-M``: annotation run N and alignment run M of the run's latest step ("N" before any alignment)."""
+    rec = _latest(r for r in entry["steps"].values() if r.get("annotation_run_id") is not None)
+    ids = rec if rec is not None else entry["meta"]
+    annotation, alignment = ids.get("annotation_run_id"), ids.get("alignment_run_id")
+    if annotation is None:
+        return ""
+    return f"{annotation}-{alignment}" if alignment is not None else str(annotation)
+
+
 def standards_desired(name: str, entry: dict[str, Any]) -> Desired:
     steps = entry["steps"]
     values: dict[str, Any] = {"Run name": name, "Analyst": entry["meta"].get("analyst", "")}
+    if entry["meta"].get("project"):
+        values["Project"] = entry["meta"]["project"]
     notes: dict[str, str] = {}
     for col, step in STANDARDS_STEP_COLUMNS:
         rec = steps.get(step)
         values[col] = _status(rec)
         notes[col] = _note(rec)
-    run_id = entry["meta"].get("annotation_run_id")
-    values["Annotation run"] = run_id if run_id is not None else ""
+    values["Annotation version"] = annotation_version(entry)
     linked = _latest(r for r in steps.values() if r.get("link"))
     values["Results link"] = hyperlink((linked or {}).get("link"))
     values["Updated"] = local_time((_latest(steps.values()) or {}).get("ts", ""))
@@ -570,14 +625,8 @@ class _Sync:
         return self.tables[spec.name]
 
     def jira_formula(self, table: Table) -> RowFormula:
-        """XLOOKUP of the row's project in the Projects tab's Jira column."""
-        projects = self.table(PROJECTS_SPEC)
-        if "Jira" not in projects.col:
-            return RowFormula("")
-        p_key, p_jira = col_letter(projects.col["Project"]), col_letter(projects.col["Jira"])
-        own = col_letter(table.col["Project"])
-        tab = projects.spec.name
-        return RowFormula(f"=XLOOKUP({own}{{row}},'{tab}'!{p_key}:{p_key},'{tab}'!{p_jira}:{p_jira},\"\")&\"\"")
+        """The row's project looked up in the Projects tab's Jira column, as a link to the issue."""
+        return jira_formula(self.table(PROJECTS_SPEC).col, table.col)
 
     # -- which targeted rows were touched ------------------------------------------
     def touched_runs(self) -> dict[str, set[str] | None]:
@@ -645,7 +694,7 @@ class _Sync:
             col = dst.spec.column(name)
             dst.set(new_row, name, _cell_value(col, value) if col.owner == "M" else _copy_value(value))
         jira = values.get("Jira", "")
-        if isinstance(jira, str) and jira.startswith("=XLOOKUP"):
+        if is_jira_formula(jira):
             dst.set(new_row, "Jira", self.jira_formula(dst))
         else:
             dst.set(new_row, "Jira", _copy_value(jira))
@@ -702,7 +751,7 @@ class _Sync:
             if kind == "untargeted":
                 entry = self.state.untargeted(key)
                 if entry:
-                    out.append(untargeted_desired(key, entry))
+                    out += untargeted_desired(key, entry)
             elif kind == "standards":
                 entry = self.state.standards(key)
                 if entry:
@@ -766,10 +815,10 @@ class _Sync:
         if tab == pcfg.TAB_STANDARDS:
             annotated = d.values.get("Annotation") == DONE
             if is_new:
-                table.set(row, "Review", READY_FOR_REVIEW if annotated else NOT_READY)
+                table.set(row, "Annotation Review", READY_FOR_REVIEW if annotated else NOT_READY)
             elif annotated and before.get("Annotation") != DONE \
-                    and table.text(row, "Review").lower() in ("", NOT_READY):
-                table.set(row, "Review", READY_FOR_REVIEW)
+                    and table.text(row, "Annotation Review").lower() in ("", NOT_READY):
+                table.set(row, "Annotation Review", READY_FOR_REVIEW)
 
     # -- phase 3: Projects -----------------------------------------------------------
     def update_projects(self) -> None:
@@ -783,32 +832,60 @@ class _Sync:
         for name, row in zip(new_names, new_rows):
             meta = parse_project_name(name)
             for col, value in (("Project", name), ("Owner", meta["owner"]), ("Acquired", meta["acquired"]),
-                               ("Proposal", meta["proposal"]), ("Chrom", meta["chromatography"])):
+                               ("Proposal", meta["proposal"]), ("PI", meta["pi"]),
+                               ("Chrom", meta["chromatography"])):
                 projects.set(row, col, _cell_value(projects.spec.column(col), value))
-            projects.set(row, "Reviewed", NOT_READY)
+            projects.set(row, "Priority", NA)
+            projects.set(row, PROJECT_REVIEW, NOT_READY)
+            projects.set(row, RESULTS_SENT, "no")
         new_ids = {id(r) for r in new_rows}
 
         untargeted = self.table(UNTARGETED_SPEC)
         targeted, custom = self.table(TARGETED_SPEC), self.table(CUSTOM_SPEC)
-        u_status = {untargeted.text(r, "Project"): rollup(untargeted.text(r, c) for c in UNTARGETED_STATUS_COLUMNS)
-                    for r in reversed(untargeted.data_rows())}
+        u_rows: dict[str, list[list[Any]]] = {}
+        for r in untargeted.data_rows():
+            u_rows.setdefault(untargeted.text(r, "Project"), []).append(r)
         t_rows, c_rows = self.ticked_rows_by_project(targeted), self.ticked_rows_by_project(custom)
         for row in projects.data_rows():
             name = projects.text(row, "Project")
-            before = {c: projects.text(row, c) for c in ("Untargeted", "Targeted", "Custom Analysis")}
-            u = u_status.get(name, NOT_STARTED)
+            link = jira_link(projects.get(row, "Jira"))
+            if link:
+                projects.set(row, "Jira", link)
+            before = {c: projects.text(row, c) for c in ("Untargeted", "Targeted")}
+            rows = u_rows.get(name, [])
+            u = rollup(untargeted.text(r, c) for r in rows for c in UNTARGETED_STATUS_COLUMNS) if rows \
+                else NOT_STARTED
             t, t_detail = self.targeted_rollup(targeted, t_rows.get(name, []), NOT_STARTED)
             c, c_detail = self.targeted_rollup(custom, c_rows.get(name, []), NA)
-            for col, value in (("Untargeted", u), ("Targeted", t), ("Targeted detail", t_detail),
+            for col, value in (("Untargeted", u), ("Untargeted detail", self.untargeted_detail(untargeted, rows)),
+                               ("Targeted", t), ("Targeted detail", t_detail),
                                ("Custom Analysis", c), ("Custom detail", c_detail)):
                 projects.set(row, col, _cell_value(projects.spec.column(col), value))
             latest = self.state.latest_ts(name)
             if latest:
                 projects.set(row, "Updated", _cell_value(projects.spec.column("Updated"), local_time(latest)))
-            was_ready = id(row) not in new_ids and _ready(before["Untargeted"], before["Targeted"],
-                                                          before["Custom Analysis"])
-            if _ready(u, t, c) and not was_ready and projects.text(row, "Reviewed").lower() in ("", NOT_READY):
-                projects.set(row, "Reviewed", READY_FOR_REVIEW)
+            was_ready = id(row) not in new_ids and _ready(before["Untargeted"], before["Targeted"])
+            if _ready(u, t) and not was_ready and projects.text(row, PROJECT_REVIEW).lower() in ("", NOT_READY):
+                projects.set(row, PROJECT_REVIEW, READY_FOR_REVIEW)
+
+    @staticmethod
+    def untargeted_detail(table: Table, rows: list[list[Any]]) -> str:
+        """Per polarity, MZmine/FBMN/EB done out of those that apply: "NEG: 1/3 · POS: error"."""
+        parts = []
+        for pol in POLARITIES:
+            row = next((r for r in rows if table.text(r, "Polarity") == pol), None)
+            if row is None:
+                continue
+            statuses = [table.text(row, c) for c in UNTARGETED_DETAIL_COLUMNS]
+            applicable = [s for s in statuses if s != NA]
+            if FAILED in statuses:
+                text = "error"
+            elif not applicable:
+                text = NA
+            else:
+                text = f"{applicable.count(DONE)}/{len(applicable)}"
+            parts.append(f"{pol}: {text}")
+        return " · ".join(parts)
 
     @staticmethod
     def ticked_rows_by_project(table: Table) -> dict[str, list[list[Any]]]:
@@ -820,12 +897,12 @@ class _Sync:
 
     @staticmethod
     def targeted_rollup(table: Table, rows: list[list[Any]], empty: str) -> tuple[str, str]:
-        """Rollup status and a one-line summary ("RTA0/TGA1 · curation · 2/4 done") of ticked rows."""
+        """Rollup status and a one-line summary ("RTA0+TGA1 · curation · 2/4") of ticked rows."""
         if not rows:
             return empty, ""
         cols = [c for c, _ in TARGETED_STEP_COLUMNS]
         row_status = [rollup(table.text(r, c) for c in cols) for r in rows]
-        runs = sorted({f"RTA{table.text(r, 'RTA')}/TGA{table.text(r, 'TGA')}" for r in rows})
+        runs = sorted({f"RTA{table.text(r, 'RTA')}+TGA{table.text(r, 'TGA')}" for r in rows})
         finished = sum(s in (DONE, NA) for s in row_status)
         failed = [c for c in cols if any(table.text(r, c) == FAILED for r in rows)]
         current = next((c for c in cols if any(table.text(r, c) not in (DONE, NA) for r in rows)), "")
@@ -833,7 +910,7 @@ class _Sync:
             stage = "failed: " + ", ".join(failed).lower()
         else:
             stage = current.lower() if current else "complete"
-        return rollup(row_status), " · ".join([", ".join(runs), stage, f"{finished}/{len(rows)} done"])
+        return rollup(row_status), " · ".join([", ".join(runs), stage, f"{finished}/{len(rows)}"])
 
     def run(self) -> SyncReport:
         self.move_rows()
@@ -845,9 +922,27 @@ class _Sync:
         return self.report
 
 
-def _ready(untargeted: str, targeted: str, custom: str) -> bool:
-    """Whether a project is ready for review: everything done (custom may be na)."""
-    return untargeted == DONE and targeted == DONE and custom in (DONE, NA)
+def _ready(untargeted: str, targeted: str) -> bool:
+    """Whether a project is ready for its targeted/untargeted review: both rollups done (results uploaded)."""
+    return untargeted == DONE and targeted == DONE
+
+
+def jira_formula(projects_col: dict[str, int], own_col: dict[str, int]) -> RowFormula:
+    """Formula that shows the Projects tab's Jira ticket of the row's project as a link.
+
+    *projects_col* and *own_col* map header names to column indices of the
+    Projects tab and of the row's own tab.
+    """
+    if "Jira" not in projects_col or "Project" not in projects_col:
+        return RowFormula("")
+    p_key, p_jira = col_letter(projects_col["Project"]), col_letter(projects_col["Jira"])
+    own = col_letter(own_col["Project"])
+    tab = pcfg.TAB_PROJECTS
+    lookup = f"XLOOKUP({own}{{row}},'{tab}'!{p_key}:{p_key},'{tab}'!{p_jira}:{p_jira},\"\")"
+    return RowFormula(
+        f'=LET(j,REGEXREPLACE(TRIM({lookup}&""),"(?i)^usa[ -]*",""),'
+        f'IF(REGEXMATCH(j,"^[0-9]+$"),HYPERLINK("{pcfg.JIRA_ISSUE_URL}"&j,j),j))'
+    )
 
 
 def sync_sheet(
@@ -1002,6 +1097,19 @@ def format_requests(sheet_id: int, spec: TabSpec, rows: int) -> list[dict[str, A
             "description": "Header row: the progress sync finds columns by these names.",
         }}},
     ]
+    requests += column_format_requests(sheet_id, spec, rows)
+    if spec.name == pcfg.TAB_PROJECTS:
+        requests += filter_view_requests(sheet_id, spec)
+    return requests
+
+
+def column_format_requests(sheet_id: int, spec: TabSpec, rows: int,
+                           widths: dict[str, int] | None = None) -> list[dict[str, Any]]:
+    """Widths, dropdowns, checkboxes, clipping and value colours of a tab whose columns are in spec order.
+
+    *widths* overrides the spec's width of some columns.
+    """
+    requests: list[dict[str, Any]] = []
     colored_ranges = []
     for index, col in enumerate(spec.columns):
         def col_range(start: int, index: int = index) -> dict[str, int]:
@@ -1010,7 +1118,7 @@ def format_requests(sheet_id: int, spec: TabSpec, rows: int) -> list[dict[str, A
 
         requests.append({"updateDimensionProperties": {
             "range": {"sheetId": sheet_id, "dimension": "COLUMNS", "startIndex": index, "endIndex": index + 1},
-            "properties": {"pixelSize": col.width}, "fields": "pixelSize",
+            "properties": {"pixelSize": (widths or {}).get(col.name, col.width)}, "fields": "pixelSize",
         }})
         rule = None
         if col.kind in (STATUS, CHOICE):
@@ -1025,7 +1133,7 @@ def format_requests(sheet_id: int, spec: TabSpec, rows: int) -> list[dict[str, A
             rule = {"condition": {"type": "DATE_IS_VALID"}, "strict": False}
         if rule is not None:
             requests.append({"setDataValidation": {"range": col_range(1), "rule": rule}})
-        if col.name in ("Release note", "Targeted detail", "Custom detail", "Notes", "Pending tasks"):
+        if col.name in CLIPPED_COLUMNS:
             requests.append({"repeatCell": {"range": col_range(1),
                                             "cell": {"userEnteredFormat": {"wrapStrategy": "CLIP"}},
                                             "fields": "userEnteredFormat.wrapStrategy"}})
@@ -1039,15 +1147,16 @@ def format_requests(sheet_id: int, spec: TabSpec, rows: int) -> list[dict[str, A
                                "textFormat": {"foregroundColor": _hex_color(text)}},
                 },
             }}})
-    if spec.name == pcfg.TAB_PROJECTS:
-        names = [c.name for c in spec.columns]
-        for owner in pcfg.PROJECTS_TAB_OWNERS:
-            requests.append({"addFilterView": {"filter": {
-                "title": f"{owner} · newest first",
-                "range": {"sheetId": sheet_id, "startRowIndex": 0, "startColumnIndex": 0,
-                          "endColumnIndex": len(names)},
-                "sortSpecs": [{"dimensionIndex": names.index("Acquired"), "sortOrder": "DESCENDING"}],
-                "filterSpecs": [{"columnIndex": names.index("Owner"), "filterCriteria": {
-                    "condition": {"type": "TEXT_EQ", "values": [{"userEnteredValue": owner}]}}}],
-            }}})
     return requests
+
+
+def filter_view_requests(sheet_id: int, spec: TabSpec) -> list[dict[str, Any]]:
+    """Per-owner "newest first" filter views of the Projects tab."""
+    names = [c.name for c in spec.columns]
+    return [{"addFilterView": {"filter": {
+        "title": f"{owner} · newest first",
+        "range": {"sheetId": sheet_id, "startRowIndex": 0, "startColumnIndex": 0, "endColumnIndex": len(names)},
+        "sortSpecs": [{"dimensionIndex": names.index("Acquired"), "sortOrder": "DESCENDING"}],
+        "filterSpecs": [{"columnIndex": names.index("Owner"), "filterCriteria": {
+            "condition": {"type": "TEXT_EQ", "values": [{"userEnteredValue": owner}]}}}],
+    }}} for owner in pcfg.PROJECTS_TAB_OWNERS]
