@@ -1,185 +1,132 @@
 # Progress Tracking ("Metabolomics_Tracking" sheet)
 
-**Sheet:** [Metabolomics_Tracking](https://docs.google.com/spreadsheets/d/1cREKk1Z53ovr1Xa0tkmv_ecnT0vgTJ9HAlo1GQc30bE).
+**Sheet:** [Metabolomics_Tracking](https://docs.google.com/spreadsheets/d/1cREKk1Z53ovr1Xa0tkmv_ecnT0vgTJ9HAlo1GQc30bE)
 
-The targeted, untargeted and standards-annotation workflows record their own checkpoints. A job that runs every 15 minutes writes them to the **"Metabolomics_Tracking"** Google Sheet, so a supervisor can see where every project is without asking.
+The targeted, untargeted and standards-annotation workflows record their progress as they run. Every 15 minutes a sync job writes that progress to the "Metabolomics_Tracking" Google Sheet, so anyone can see where each project stands.
 
-- Nothing to do in the notebooks or on the command line: the workflows record progress on their own (NERSC only).
-- Only jobs started after go-live are tracked. There is no backfill.
-- The sheet has one row per project (Projects), per project and polarity (Untargeted), per RTA/TGA analysis (Targeted, Custom), or per standards run (Standards).
-- People can edit their own columns freely. The sync never overwrites them (see [Who owns which column](#who-owns-which-column)).
-- Jira is still updated by hand. Type the ticket number (for example `374`) once in the Projects tab's **Jira** column. The sync turns it into a link to `USA-374`, and the other tabs show the same link.
+- [Part 1: Reading the sheet](#part-1-reading-the-sheet) is for supervisors and anyone who reviews or reports on projects.
+- [Part 2: How the tracker works](#part-2-how-the-tracker-works) is for developers and analysts who run the workflows.
 
 ---
 
-## Reading the sheet
+# Part 1: Reading the sheet
 
-### Status values
+## Tabs
 
-Every step cell holds one of these values:
+| Tab | One row per | Use it to |
+|---|---|---|
+| **Projects** | Project (one chromatography run) | See every project at a glance and record decisions, reviews and deliveries |
+| **Untargeted** | Project × polarity | Follow MZmine, FBMN, Everything Bagel, GNPS2 download and upload |
+| **Targeted** | Project × RTA × TGA × polarity × atlas | Follow setup, RT alignment, auto-ID, curation, summary and upload |
+| **Custom** | Same as Targeted, for custom analyses | Same as Targeted |
+| **Standards** | Standards annotation run | Follow setup, annotation, review, RT alignment and deposit |
+
+New rows appear at the top. You can delete rows you don't need; a deleted row only comes back if that analysis has new activity.
+
+## Status values
+
+Each step cell on the Untargeted, Targeted, Custom and Standards tabs shows one of these:
 
 | Value | Meaning |
 |---|---|
-| `not-started` | No event for this step yet |
-| `in-progress` | The step started (or was submitted) and has not finished |
+| `not-started` | Nothing has happened for this step yet |
+| `in-progress` | The step has started and not finished |
 | `done` | Finished successfully |
-| `failed` | Finished with an error. The hover note says why |
-| `na` | Does not apply (for example, a polarity with no files, or upload turned off) |
+| `failed` | Finished with an error |
+| `na` | Doesn't apply (for example, a polarity with no files, or upload turned off) |
 
-Hover over a step cell to see its note: status, time, user and details (error message, feature counts, GNPS2 task ID and so on).
+Hover over a step cell to see when it changed, who ran it and any details, such as the error message or feature counts.
 
-### Tabs
+## The Projects tab
 
-| Tab | One row per | Step columns |
-|---|---|---|
-| **Projects** | Project (one chromatography run) of owners JGI, EB and EGSB | Untargeted, Targeted and Custom Analysis rollups |
-| **Untargeted** | Project × polarity | MZmine, FBMN, EB, GNPS2 download, Upload |
-| **Targeted** | Project × RTA × TGA × polarity × atlas | Setup, RT align, Auto-ID, Curation, Summary, Upload |
-| **Custom** | Same as Targeted, for [custom analyses](#custom-analyses) | Same as Targeted |
-| **Standards** | Standards run (`standards_run_name`) | Setup, Annotation, RT align, Deposit Review, Deposit |
+The Projects tab has two header rows: section names on top, column names underneath.
 
-New rows are added at the top. Every RTA/TGA gets its own rows. Delete old rows if you don't need them: a deleted row comes back only if that analysis has new activity.
-
-**Rollups on the Projects tab** combine steps or rows like this:
-
-- `failed` if any of them failed;
-- `done` if all are `done` or `na`;
-- `in-progress` if any has started;
-- otherwise `not-started`.
-
-| Projects column | Rolls up |
+| Section | Columns |
 |---|---|
-| Untargeted | All step columns of the project's Untargeted rows, both polarities (Everything Bagel included) |
-| Untargeted detail | Per polarity, how many of MZmine, FBMN and EB are `done`, out of those that apply: `NEG: 1/3 · POS: 2/2`. A step that is `na` (for example, EB submission off) is left out of the count. A polarity shows `error` if any of the three failed, and `na` if none applies |
-| Targeted / Targeted detail | Targeted rows with **Rollup** ticked. The detail reads like `RTA0+TGA1 · curation · 2/4`: the ticked runs, the first step not finished on all rows, and how many rows are finished |
-| Custom Analysis / Custom detail | Custom rows with **Rollup** ticked. `na` when the project has no custom rows |
+| **Jira** | Ticket No., Priority |
+| **Project Details** | Project, Owner, Acquired, Proposal, PI, Chrom |
+| **Untargeted** | Status, Detail, Sent to User |
+| **Targeted** | Status, Detail, Review, Sent to User |
+| **Custom** | Status, Detail, Sent to User |
+| **Standards** | Status, Detail, Sent to User |
 
-**Targ/Untarg Review** turns from `not-ready` to `ready-for-review` once Untargeted and Targeted are both `done`: every step of both polarities and of every ticked atlas, Google Drive uploads included. Custom Analysis is not waited for. Then set it to `reviewed` or `changes-requested` yourself.
+Notes, Pending tasks and Updated come last, outside any section.
 
-### Who owns which column
+### Jira and Project Details
 
-| Owner | Columns | What the sync does |
-|---|---|---|
-| **M** (machine) | Step columns, rollups and details, links, Release note, Analyst, Updated, Standards Project and Annotation version | Rewrites them. Edits are overwritten at the next sync of that row (Projects rollups: at every sync) |
-| **H** (human) | Projects: Notes, Pending tasks. Standards: Reviewer Notes, Other Notes | Never touches them |
-| **H\*** (human, with one automatic change) | See below | Writes them only at the moment listed |
+- **Ticket No.**: type the Jira ticket number (for example `374`). It becomes a link to `USA-374`, and the other tabs show the same link.
+- **Priority**: `high`, `medium`, `low` or `na` (the starting value). Set it from the Jira ticket.
+- **Owner, Acquired, Proposal, PI, Chrom**: filled in from the project name when the row is created. You can correct them.
 
-| H\* column | Automatic change |
+### Status
+
+**Untargeted and Targeted** are filled in automatically from their tabs:
+
+| Status | Meaning |
 |---|---|
-| Projects **Owner**, **Acquired**, **Proposal**, **PI**, **Chrom** | Filled in from the project name when the row is created (PI is the third field, after the owner) |
-| Projects **Priority** (`high` / `medium` / `low` / `na`) | Starts as `na`. Set it from the Jira ticket |
-| Projects **Jira** | A ticket number you type (`374` or `USA-374`) becomes a link to the issue at the next sync. Anything else is left as typed |
-| Projects **Targ/Untarg Review** | `not-ready` → `ready-for-review` (above) |
-| Projects **Results sent to user** (`yes` / `no` / `na`) | Starts as `no` |
-| Untargeted **in_user_folder** (`yes` / `no` / `na`) | Starts as `na`; becomes `no` when Upload turns `done`. Set `yes` on both polarity rows after moving the zip to the user's folder |
-| Standards **Annotation Review** | `not-ready` → `ready-for-review` when an annotation run is frozen |
-| Targeted/Custom **Type** (`standard` / `custom`) | Set when the row is created. Changing it moves the row (see [Custom analyses](#custom-analyses)) |
-| Targeted/Custom **Rollup** (checkbox) | Ticked on the newest RTA/TGA of each analysis (see [Which rows count](#which-rows-count-toward-the-rollup)) |
-| Untargeted/Targeted/Custom/Standards **Jira** | A formula that looks the row's Project up in the Projects tab and shows its ticket as a link. You can type over it |
+| `not-started` | No work has started yet |
+| `in-progress` | At least one step has started |
+| `done` | Every step is `done` (or `na`) |
+| `failed` | At least one step failed |
+| `none to do` | There's nothing to process (for example, no files in either polarity) |
 
-You can reorder columns, hide them or add your own: the sync finds columns by their header text. Do not rename the headers.
+**Custom and Standards** need a decision from you first, because only a person knows whether a project needs them:
+
+| Status | Set by |
+|---|---|
+| `not yet determined` | Starting value |
+| `none to do` | You: the project doesn't need this |
+| `yes (not started)` | You: the project needs this, but work hasn't started |
+| `in-progress`, `done`, `failed` | Set automatically once the project has rows on the Custom or Standards tab |
+
+### Detail
+
+| Section | Example | What it shows |
+|---|---|---|
+| Untargeted | `NEG: 1/3 · POS: 2/2` | For each polarity, how many of MZmine, FBMN and EB are done, out of those that apply. `error` if any failed |
+| Targeted | `RTA0+TGA1 · curation · 2/4` | The runs being tracked, the first step not yet finished, and how many rows are finished |
+| Custom | Same as Targeted | Same as Targeted |
+| Standards | `SA1+RTA2 · deposit review · 4/6` | The annotation version (SA = annotation run, RTA = RT alignment run), the current stage, and how many of the six stages are finished |
+
+The six standards stages are Setup, Annotation, Annotation Review, RT align, Deposit Review and Deposit. Annotation Review counts as finished once it's set to `reviewed`.
+
+### Review
+
+**Targeted › Review** starts as `not-ready` and changes to `ready-for-review` on its own once the project's untargeted and targeted work is finished (both `done`, or one `done` and the other `none to do`). Custom and Standards aren't waited for.
+
+After reviewing, set it to:
+
+- `reviewed`, or
+- `changes-requested`, and describe the changes in the **Changes Requested** column of the matching rows on the Targeted (or Custom) tab.
+
+### Sent to User
+
+Each section has a **Sent to User** column (`no`, `yes` or `na`). It shows `na` when that section's Status is `none to do` and `no` otherwise. Set it to `yes` when the results for that section have gone to the user.
+
+## The other tabs
+
+**Untargeted.** Step columns MZmine, FBMN, EB, GNPS2 download and Upload, plus links to the FBMN and EB jobs and the zip on Google Drive. **in_user_folder** turns `no` when the upload finishes; set it to `yes` on both polarity rows once the zip is in the user's folder.
+
+**Targeted and Custom.** Step columns Setup, RT align, Auto-ID, Curation, Summary and Upload, plus the Drive **Results link**. Hover over the Upload cell for the Jira release text. Two columns control the rollup:
+
+- **Type** (`standard` / `custom`): which tab the row belongs on. Changing it moves the row to the other tab at the next sync.
+- **Rollup** (checkbox): whether the row counts toward the project's Status and Detail. The newest RTA/TGA of each analysis is ticked automatically. Tick a different row if an older run is the one that matters.
+
+**Standards.** Step columns Setup, Annotation, RT align, Deposit Review and Deposit, plus the run's projects, annotation version and Drive link. **Annotation Review** changes to `ready-for-review` when an annotation run is finished; set it to `reviewed` or `changes-requested` and use **Reviewer Notes** for comments.
+
+## What you can edit
+
+| Columns | What happens to your edits |
+|---|---|
+| Notes, Pending tasks, Changes Requested, Reviewer Notes, Other Notes, and any columns you add | Never touched by the sync |
+| Ticket No., Priority, Project Details, Review, Custom and Standards Status, Sent to User, in_user_folder, Annotation Review, Type, Rollup | Kept. The sync only changes them at the moments described above |
+| Step columns, Untargeted and Targeted Status, every Detail, links, Analyst, Updated | Overwritten by the sync. Don't edit these |
+
+You can reorder, hide or add columns. Don't rename the column or section headers: the sync finds columns by their names. Keep Status, Detail and Sent to User under their own section, since that's how the sync tells them apart.
 
 ---
 
-## What each workflow records
-
-### Targeted (`metatlas2.sh run` / `submit` and the curation notebooks)
-
-| Column | Recorded by | Notes |
-|---|---|---|
-| Setup | Project setup | `failed` also when the config or paths are invalid |
-| RT align | RT alignment | `na` with `--skip-rt-align`. The detail says when an existing alignment was reused |
-| Auto-ID | Auto identification, per analysis | `failed` if the analysis has no RT-aligned atlas |
-| Curation | The GUI cell | `in-progress` while the GUI is open; `done` after **Save & exit**; `failed` if curation data could not be saved (`DB_ERR`). `na` with `--skip-curation` |
-| Summary | The Summary cell | |
-| Upload | The Summary cell's Google Drive upload | `na` when `upload_to_gdrive` is off. **Release note** holds the Jira release text, and **Results link** the Drive folder |
-
-### Untargeted (`metatlas2.sh untargeted run`)
-
-The two **Untargeted** rows (NEG and POS) are created when Step 1 discovers the project. After that, every LIMS status change becomes an event:
-
-| Column | `in-progress` | `done` / `failed` / `na` |
-|---|---|---|
-| MZmine | MZmine queued (LIMS `04 running`) | LIMS `07 complete` (feature counts in the note), `09 error`, `12 not relevant` |
-| FBMN | FBMN submitted (**FBMN link**: the GNPS2 task) | LIMS `07 complete`, `09 error`, `12 not relevant` |
-| EB | Everything Bagel submitted (**EB link**) | GNPS2 DONE or FAILED, polled by Step 5 (`EB_Status`). `na` if EB submission is off |
-| GNPS2 download | — | Network and library results downloaded, or the download failed |
-| Upload | — | Zip on Google Drive (**Gdrive link**). `na` when the project has too few features or upload is off. One zip holds both polarities, so both rows show it |
-
-A polarity that is `12 not relevant` for MZmine is also `na` for FBMN, EB and GNPS2 download.
-
-### Standards annotation
-
-| Column | Recorded by |
-|---|---|
-| Project | The `project_name` values of the input CSV (comma-separated if there are several), recorded at setup. Jira is looked up with it |
-| Setup | `metatlas2.sh standards-annotation`. The note lists extraction groups that failed; `failed` if no group produced data |
-| Annotation | `in-progress` when the GUI opens a draft run; `done` when the summary freezes it (with the Drive link) |
-| Annotation Review (H\*) | Set to `ready-for-review` when Annotation turns done |
-| RT align | The reverse RT alignment cell |
-| Deposit Review | The deposit cell with `DRY_RUN = True` (a deposit preview) |
-| Deposit | The deposit cell with `DRY_RUN = False`. The note lists the compounds, atlas and MS/MS stage outcomes |
-| Annotation version | `N-M`: annotation run N and alignment run M of the latest step. Just `N` until that annotation run is aligned |
-
----
-
-## Custom analyses
-
-A custom analysis is a targeted RTA/TGA run done for a special request. Its rows go to the **Custom** tab instead of Targeted, and the Projects tab rolls it up separately in **Custom Analysis**.
-
-Mark a run as custom in either place (either is enough):
-
-- `custom_analysis: true` in the `GENERAL` section of the analysis config;
-- `--custom_analysis` on `metatlas2.sh run` or `submit`.
-
-The value is saved with the RTA/TGA, so curation and summary events from its notebooks go to the Custom tab without any flag.
-
-**Forgot the flag?** Change the row's **Type** to `custom` (or back to `standard`). At the next sync the row moves to the other tab with its values and notes. Later events for that analysis follow it. From the terminal:
-
-```bash
-# A whole RTA/TGA run
-metatlas2.sh progress set-type custom --project PROJECT --rta 0 --tga 2
-# A single analysis
-metatlas2.sh progress set-type custom --project PROJECT --rta 0 --tga 2 --polarity NEG --atlas EMA
-```
-
-### Which rows count toward the rollup
-
-An *analysis* is project × polarity × atlas. Within each tab, the **Rollup** box decides which of its RTA/TGA rows count:
-
-- When a newer RTA/TGA of an analysis appears, its row is ticked and the older rows of that analysis are unticked.
-- When a row moves to the other tab and leaves no ticked row behind, the newest remaining row is ticked. For example, if you move TGA2 to Custom, TGA1 is ticked again on Targeted.
-- Otherwise your ticks stay as you set them.
-- An analysis with no ticked row is left out of the rollup.
-
----
-
-## Commands
-
-All `progress` commands are NERSC only.
-
-| Command | What it does |
-|---|---|
-| `metatlas2.sh progress sync` | Fold new events and update the sheet. Run by scron every 15 minutes |
-| `metatlas2.sh progress sync --dry-run` | Print what would change; write nothing |
-| `metatlas2.sh progress sync --all` | Rewrite every tracked row, including rows people deleted (for example, after creating a fresh sheet) |
-| `metatlas2.sh progress setup-sheet [--spreadsheet-id ID]` | Create or repair the tabs: headers, dropdowns, colours, protected header row, per-owner filter views. Safe to rerun |
-| `metatlas2.sh progress set-type {custom\|standard} ...` | Move a targeted run or analysis between Targeted and Custom |
-| `metatlas2.sh progress show UNIT` | Print the latest status of each step of a project or standards run, including events not synced yet |
-
-### Environment variables
-
-| Variable | Effect |
-|---|---|
-| `METATLAS2_PROGRESS=off` | Record nothing (for example, for test runs on production data) |
-| `METATLAS2_PROGRESS_DIR=DIR` | Write events and sync state to `DIR` instead of `$METATLAS_DATA_DIR/progress` (trials). Also turns recording on in portable mode |
-| `METATLAS2_PROGRESS_SHEET_ID=ID` | Sync to another spreadsheet, for example a copy for a trial |
-
-Off NERSC (Docker, Apptainer, the sandbox) nothing is recorded unless `METATLAS2_PROGRESS_DIR` is set.
-
----
-
-## How it works
+# Part 2: How the tracker works
 
 ```
 workflow code ──record()──▶ $METATLAS_DATA_DIR/progress/events/YYYY/MM/*.json   (one file per event)
@@ -190,30 +137,93 @@ scron, every 15 min: metatlas2.sh progress sync
                      "Metabolomics_Tracking" sheet: Projects · Untargeted · Targeted · Custom · Standards
 ```
 
-- Recording an event only writes a small JSON file. It never fails or slows a workflow: if the folder can't be written, the workflow logs one warning and carries on.
-- The event folder belongs to group `metatlas` (setgid, mode 2775), so every analyst can write to it.
-- The sync is the only process that writes to the sheet. It takes a lock (`progress/sync.lock`), so overlapping scron runs skip instead of colliding.
-- The sync updates only the rows touched by events since its last run. It saves its place only after the sheet write succeeds, so a failed run is retried in full.
-- A row is created only after its unit's first event: untargeted discovery, targeted setup or standards setup. Projects that were already under way at go-live therefore don't show up as half-filled rows.
+- Each workflow step writes a small JSON event file. No action is needed from the analyst, and recording never stops or slows a run: if the file can't be written, the workflow logs a warning and carries on.
+- The sync job is the only thing that writes to the sheet. It updates just the rows with new events, then saves its place. If a sync fails, the next one retries the same events.
+- A row is created only when its first event arrives: untargeted discovery, targeted setup or standards setup.
+- Recording works on NERSC only.
 
-Code: `metatlas2/progress/` (`events.py` records, `state.py` folds, `sheet.py` writes the sheet, `run_progress.py` is the CLI).
+Code lives in `metatlas2/progress/`: `events.py` records events, `state.py` folds them, `sheet.py` writes the sheet and `run_progress.py` is the command line.
 
----
+## What each workflow records
 
-## Setup (administrators)
+### Targeted (`metatlas2.sh run` / `submit` and the curation notebooks)
 
-The production sheet is already set up. To start over with a new one:
+| Column | Recorded by | Notes |
+|---|---|---|
+| Setup | Project setup | Also `failed` when the config or paths are invalid |
+| RT align | RT alignment | `na` with `--skip-rt-align` |
+| Auto-ID | Auto identification, per analysis | |
+| Curation | The GUI cell | `in-progress` while the GUI is open, `done` after **Save & exit**. `na` with `--skip-curation` |
+| Summary | The summary cell | |
+| Upload | The summary cell's Google Drive upload | `na` when `upload_to_gdrive` is off |
 
-1. Create a blank Google Sheet. Share it as **Editor** with the metatlas service account (the one the centralized atlas sheet uses). Running `progress setup-sheet` without access prints the service account's address.
+### Untargeted (`metatlas2.sh untargeted run`)
+
+The NEG and POS rows are created when Step 1 discovers the project. After that, every status change is recorded:
+
+| Column | `in-progress` | `done` / `failed` / `na` |
+|---|---|---|
+| MZmine | Job queued | LIMS `07 complete`, `09 error`, `12 not relevant` |
+| FBMN | GNPS2 job submitted | LIMS `07 complete`, `09 error`, `12 not relevant` |
+| EB | Everything Bagel submitted | GNPS2 DONE or FAILED, checked by the `EB_Status` step. `na` if EB submission is off |
+| GNPS2 download | | Results downloaded, or the download failed |
+| Upload | | Zip on Google Drive. `na` when the project has too few features or upload is off |
+
+### Standards annotation (`metatlas2.sh standards-annotation` and its notebooks)
+
+| Column | Recorded by |
+|---|---|
+| Project | The `project_name` values of the input CSV, at setup. Each listed project gets a Projects row |
+| Setup | `metatlas2.sh standards-annotation`. `failed` if no extraction group produced data |
+| Annotation | `in-progress` when the GUI opens a draft run; `done` when the summary freezes it |
+| RT align | The reverse RT alignment cell |
+| Deposit Review | The deposit cell with `DRY_RUN = True` |
+| Deposit | The deposit cell with `DRY_RUN = False` |
+| Annotation version | `N-M`: annotation run N, alignment run M (just `N` before alignment) |
+
+## Custom analyses
+
+A custom analysis is a targeted RTA/TGA run for a special request. Its rows go to the Custom tab instead of Targeted. Mark a run as custom in either of these ways:
+
+- `custom_analysis: true` in the `GENERAL` section of the analysis config;
+- `--custom_analysis` on `metatlas2.sh run` or `submit`.
+
+The setting is saved with the RTA/TGA, so the curation and summary notebooks record to the Custom tab automatically.
+
+If you forgot to mark it, change the row's **Type** in the sheet, or use the terminal:
+
+```bash
+# A whole RTA/TGA run
+metatlas2.sh progress set-type custom --project PROJECT --rta 0 --tga 2
+# One analysis
+metatlas2.sh progress set-type custom --project PROJECT --rta 0 --tga 2 --polarity NEG --atlas EMA
+```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `metatlas2.sh progress sync` | Fold new events and update the sheet (scron runs this every 15 minutes) |
+| `metatlas2.sh progress sync --dry-run` | Show what would change without writing anything |
+| `metatlas2.sh progress sync --all` | Rewrite every tracked row, including deleted ones |
+| `metatlas2.sh progress setup-sheet` | Create or repair the tabs, headers, dropdowns, colours and filter views. Safe to rerun |
+| `metatlas2.sh progress set-type {custom\|standard} ...` | Move a targeted run between the Targeted and Custom tabs |
+| `metatlas2.sh progress show UNIT` | Print the latest status of each step for a project or standards run, including events not synced yet |
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `METATLAS2_PROGRESS=off` | Record nothing (for example, for test runs on production data) |
+| `METATLAS2_PROGRESS_DIR=DIR` | Write events and sync state to `DIR` instead of `$METATLAS_DATA_DIR/progress` |
+| `METATLAS2_PROGRESS_SHEET_ID=ID` | Sync to a different spreadsheet, such as a test copy |
+
+## Setting up a new sheet
+
+1. Create a blank Google Sheet and share it as **Editor** with the metatlas service account. Running `progress setup-sheet` without access prints the account's address.
 2. Put the spreadsheet ID in `SPREADSHEET_ID` in `metatlas2/progress/config.py`.
-3. Build the tabs:
-
-   ```bash
-   metatlas2.sh progress setup-sheet
-   ```
-
-4. Fill it with everything recorded so far: `metatlas2.sh progress sync --all`.
-5. Add the sync to the `msdata` scrontab:
+3. Build the tabs and fill them: `metatlas2.sh progress setup-sheet`, then `metatlas2.sh progress sync --all`.
+4. Add the sync to the `msdata` scrontab:
 
    ```bash
    #SCRON -A m2650 -q cron -t 00:10:00 --job-name metatlas2_progress_sync
@@ -221,25 +231,14 @@ The production sheet is already set up. To start over with a new one:
    */15 * * * * METATLAS_DATA_DIR=/global/cfs/cdirs/metatlas /path/to/metatlas2/scripts/metatlas2.sh --dev progress sync
    ```
 
-To trial changes, point a run at a scratch event folder and a copy of the sheet:
-
-```bash
-export METATLAS2_PROGRESS_DIR=$SCRATCH/progress_trial
-export METATLAS2_PROGRESS_SHEET_ID=<id of the copy>
-metatlas2.sh progress setup-sheet
-# ... run some workflows ...
-metatlas2.sh progress sync --dry-run
-metatlas2.sh progress sync
-```
-
----
+To try out changes without touching the real sheet, point `METATLAS2_PROGRESS_DIR` at a scratch folder and `METATLAS2_PROGRESS_SHEET_ID` at a copy of the sheet.
 
 ## Troubleshooting
 
-| Symptom | Check |
+| Problem | What to check |
 |---|---|
-| A project never appears | Was it started after go-live? Projects only appear after their first event: untargeted discovery or targeted setup. Run `metatlas2.sh progress show PROJECT` to see what it has recorded |
-| A step stays `in-progress` | The job may have been killed before it could record its outcome (for example, the notebook kernel was stopped). Rerun the step. A hand edit of a step cell lasts only until that row's next event, because step columns belong to the sync |
-| The sheet stopped updating | Read the scron output file. A sync that is already running makes the next one skip; a sheet error leaves the events in place for the next run |
-| A row I deleted came back | That analysis had new activity, such as a rerun summary |
-| "No tracking spreadsheet configured" | Set `SPREADSHEET_ID` in `metatlas2/progress/config.py` or `METATLAS2_PROGRESS_SHEET_ID` |
+| A project doesn't appear | Rows appear only after the project's first event (untargeted discovery, targeted setup, or a standards run that lists it). Run `metatlas2.sh progress show PROJECT` to see what was recorded |
+| A step is stuck on `in-progress` | The job was probably stopped before it finished (for example, the notebook kernel was shut down). Rerun the step |
+| The sheet stopped updating | Read `/global/cfs/cdirs/m2650/untargeted_logs/progress_sync_scron.out`. Events wait safely until the next successful sync |
+| A deleted row came back | That analysis had new activity, such as a rerun summary |
+| The sync reports missing columns | A header was renamed or deleted. Restore the name; `metatlas2.sh progress setup-sheet` adds a deleted column back at the end |

@@ -9,11 +9,16 @@ Custom and Standards. Every column has an owner:
   created, and for a few transitions (``in_user_folder`` na→no when Upload
   turns done; the review columns not-ready→ready-for-review; Type and Rollup
   when a row moves between Targeted and Custom or a newer RTA/TGA appears;
-  a ticket number typed in the Projects tab's Jira column becomes a link).
+  a ticket number typed in the Projects tab's Ticket No. column becomes a
+  link; the Projects Custom and Standards status once the project has rows on
+  that tab; "Sent to User" while it is not ``yes``).
 
-Columns are found by header name, so people may reorder them or add their
-own. Rows are matched by key columns. The sync only creates or updates rows
-for units touched by new events, so rows people delete stay deleted.
+Columns are found by header text, so people may reorder them or add their
+own. The Projects tab has two header rows: section names (merged cells) above
+column names. A column name used in several sections ("Status", "Detail",
+"Sent to User") is told apart by its section. Rows are matched by key
+columns. The sync only creates or updates rows for units touched by new
+events, so rows people delete stay deleted.
 
 All spreadsheet access goes through a small backend interface
 (:class:`SheetBackend`), so the logic can be tested without Google.
@@ -37,6 +42,7 @@ from metatlas2.progress.state import (
     TargetedRow,
     parse_project_name,
     run_key,
+    split_projects,
 )
 
 logger = lcf.get_logger("progress.sheet")
@@ -52,10 +58,20 @@ DATE = "date"
 
 REVIEW_CHOICES = ("not-ready", "ready-for-review", "reviewed", "changes-requested")
 IN_USER_FOLDER_CHOICES = ("yes", "no", "na")
-RESULTS_SENT_CHOICES = ("yes", "no", "na")
+SENT_CHOICES = ("no", "yes", "na")
 PRIORITY_CHOICES = ("high", "medium", "low", "na")
 TYPE_CHOICES = ("standard", "custom")
-NOT_READY, READY_FOR_REVIEW = REVIEW_CHOICES[0], REVIEW_CHOICES[1]
+NOT_READY, READY_FOR_REVIEW, REVIEWED = REVIEW_CHOICES[0], REVIEW_CHOICES[1], REVIEW_CHOICES[2]
+
+#: Projects section statuses. A rollup with nothing to do reads "none to do" there instead of ``na``.
+NONE_TO_DO = "none to do"
+NOT_DETERMINED = "not yet determined"
+YES_NOT_STARTED = "yes (not started)"
+#: Untargeted and Targeted sections: rolled up from their tabs.
+SECTION_STATUS_CHOICES = (NOT_STARTED, IN_PROGRESS, DONE, FAILED, NONE_TO_DO)
+#: Custom and Standards sections: a person decides whether there is any work
+#: (the first three values); once the project has rows on that tab, the sync rolls them up.
+DECIDED_STATUS_CHOICES = (NOT_DETERMINED, NONE_TO_DO, YES_NOT_STARTED, IN_PROGRESS, DONE, FAILED)
 
 #: (background, text) colours for status and choice values.
 VALUE_COLORS = {
@@ -64,6 +80,9 @@ VALUE_COLORS = {
     FAILED: ("#ffcfc9", "#b10202"),
     NOT_STARTED: ("#e6e6e6", "#3d3d3d"),
     NA: ("#f3f3f3", "#999999"),
+    NONE_TO_DO: ("#f3f3f3", "#999999"),
+    NOT_DETERMINED: ("#e6cff2", "#5a3286"),
+    YES_NOT_STARTED: ("#e6e6e6", "#3d3d3d"),
     "yes": ("#d4edbc", "#11734b"),
     "no": ("#e6e6e6", "#3d3d3d"),
     "reviewed": ("#d4edbc", "#11734b"),
@@ -79,11 +98,20 @@ VALUE_COLORS = {
 
 @dataclass(frozen=True)
 class Column:
+    """A column. The code refers to it by *name*; its header shows *label* (default: *name*),
+    under the section name *group* on a tab with two header rows."""
+
     name: str
     owner: str = "M"
     kind: str = TEXT
     choices: tuple[str, ...] = ()
     width: int = 110
+    group: str = ""
+    label: str = ""
+
+    @property
+    def header(self) -> str:
+        return self.label or self.name
 
 
 @dataclass(frozen=True)
@@ -92,6 +120,11 @@ class TabSpec:
     key: tuple[str, ...]
     columns: tuple[Column, ...]
 
+    @property
+    def header_rows(self) -> int:
+        """2 when columns are grouped in sections (section names above the column names), else 1."""
+        return 2 if any(c.group for c in self.columns) else 1
+
     def column(self, name: str) -> Column:
         """The column spec for *name*; a human-added column counts as ``H`` text."""
         for col in self.columns:
@@ -99,39 +132,107 @@ class TabSpec:
                 return col
         return Column(name, "H")
 
+    def title(self, name: str) -> str:
+        """A column as people see it: "Targeted › Status" when its header is used in several sections."""
+        col = self.column(name)
+        shared = sum(c.header == col.header for c in self.columns) > 1
+        return f"{col.group} › {col.header}" if shared and col.group else col.header
+
     @property
     def required(self) -> list[str]:
-        """Headers the sync cannot work without (keys, M and H* columns)."""
+        """Columns the sync cannot work without (keys, M and H* columns)."""
         names = list(self.key)
         names += [c.name for c in self.columns if c.owner in ("M", "H*") and c.name not in names]
         return names
+
+    def header_values(self) -> list[list[str]]:
+        """The header row(s) in spec order; a section name is written above the first column of its run."""
+        labels = [c.header for c in self.columns]
+        if self.header_rows == 1:
+            return [labels]
+        groups = [c.group if c.group and (i == 0 or self.columns[i - 1].group != c.group) else ""
+                  for i, c in enumerate(self.columns)]
+        return [groups, labels]
+
+    def group_runs(self) -> list[tuple[str, int, int]]:
+        """``(section, first column, end column)`` of each run of columns of one section, in spec order."""
+        runs: list[tuple[str, int, int]] = []
+        for i, col in enumerate(self.columns):
+            if not col.group:
+                continue
+            if runs and runs[-1][0] == col.group and runs[-1][2] == i:
+                runs[-1] = (col.group, runs[-1][1], i + 1)
+            else:
+                runs.append((col.group, i, i + 1))
+        return runs
+
+    def locate(self, header: list[list[Any]]) -> dict[str, int]:
+        """Column indices by name, from a tab's header row(s) (*header*: one list per header row).
+
+        A column name used in several sections ("Status") is matched by the
+        section above it: the nearest section name at or left of it, which is
+        how merged cells read. Columns the spec does not know (people's own)
+        are keyed by their header text.
+        """
+        labels = [str(h).strip() for h in header[-1]]
+        groups = [""] * len(labels)
+        if len(header) > 1:
+            current = ""
+            for i in range(len(labels)):
+                current = (str(header[0][i]).strip() if i < len(header[0]) else "") or current
+                groups[i] = current
+        found: dict[str, int] = {}
+        extra: dict[str, int] = {}
+        for i, (group, label) in enumerate(zip(groups, labels)):
+            if not label:
+                continue
+            matches = [c for c in self.columns if c.header == label]
+            if len(matches) > 1:
+                matches = [c for c in matches if c.group == group]
+            if matches:
+                found.setdefault(matches[0].name, i)
+            else:
+                extra.setdefault(label, i)
+        for label, i in extra.items():
+            found.setdefault(label, i)
+        return found
 
 
 def _status_col(name: str) -> Column:
     return Column(name, "M", STATUS, STATUSES, 105)
 
 
-#: Projects columns written by the sync at specific moments (see :meth:`_Sync.update_projects`).
-PROJECT_REVIEW = "Targ/Untarg Review"
-RESULTS_SENT = "Results sent to user"
+#: Sections of the Projects tab. Each has the columns Status (named after the
+#: section), Detail ("<section> detail") and Sent to User ("<section> sent");
+#: Targeted also has Review (:data:`REVIEW`).
+SECTIONS = ("Untargeted", "Targeted", "Custom", "Standards")
+REVIEW = "Review"
 
+
+def _section(group: str, choices: tuple[str, ...], owner: str, status_width: int, detail_width: int,
+             review: bool = False) -> tuple[Column, ...]:
+    cols = [Column(group, owner, STATUS if owner == "M" else CHOICE, choices, status_width, group, "Status"),
+            Column(f"{group} detail", width=detail_width, group=group, label="Detail")]
+    if review:
+        cols.append(Column(REVIEW, "H*", CHOICE, REVIEW_CHOICES, 135, group))
+    cols.append(Column(f"{group} sent", "H*", CHOICE, SENT_CHOICES, 80, group, "Sent to User"))
+    return tuple(cols)
+
+
+_DETAILS = "Project Details"
 PROJECTS_SPEC = TabSpec(pcfg.TAB_PROJECTS, ("Project",), (
-    Column("Jira", "H*", width=45),
-    Column("Priority", "H*", CHOICE, PRIORITY_CHOICES, 75),
-    Column("Project", width=538),
-    Column("Owner", width=65),
-    Column("Acquired", width=90),
-    Column("Proposal", width=85),
-    Column("PI", "H*", width=37),
-    Column("Chrom", width=85),
-    _status_col("Untargeted"),
-    Column("Untargeted detail", width=150),
-    _status_col("Targeted"),
-    Column("Targeted detail", width=260),
-    Column(PROJECT_REVIEW, "H*", CHOICE, REVIEW_CHOICES, 135),
-    _status_col("Custom Analysis"),
-    Column("Custom detail", width=260),
-    Column(RESULTS_SENT, "H*", CHOICE, RESULTS_SENT_CHOICES, 105),
+    Column("Jira", "H*", width=45, group="Jira", label="Ticket No."),
+    Column("Priority", "H*", CHOICE, PRIORITY_CHOICES, 75, group="Jira"),
+    Column("Project", width=538, group=_DETAILS),
+    Column("Owner", width=65, group=_DETAILS),
+    Column("Acquired", width=90, group=_DETAILS),
+    Column("Proposal", width=85, group=_DETAILS),
+    Column("PI", "H*", width=37, group=_DETAILS),
+    Column("Chrom", width=85, group=_DETAILS),
+    *_section("Untargeted", SECTION_STATUS_CHOICES, "M", 105, 150),
+    *_section("Targeted", SECTION_STATUS_CHOICES, "M", 105, 260, review=True),
+    *_section("Custom", DECIDED_STATUS_CHOICES, "H*", 135, 260),
+    *_section("Standards", DECIDED_STATUS_CHOICES, "H*", 135, 230),
     Column("Notes", "H", width=260),
     Column("Pending tasks", "H", width=260),
     Column("Updated", width=130),
@@ -173,7 +274,7 @@ def _targeted_spec(name: str) -> TabSpec:
         _status_col("Summary"),
         _status_col("Upload"),
         Column("Results link", kind=LINK, width=90),
-        Column("Release note", width=300),
+        Column("Changes Requested", "H", width=300),
         Column("Analyst", width=90),
         Column("Updated", width=130),
     ))
@@ -219,9 +320,11 @@ UNTARGETED_POLARITY_COLUMNS = (
 UNTARGETED_STATUS_COLUMNS = tuple(c for c, _ in UNTARGETED_POLARITY_COLUMNS) + ("Upload",)
 #: Untargeted steps counted by the Projects tab's "Untargeted detail" ("NEG: 2/3").
 UNTARGETED_DETAIL_COLUMNS = ("MZmine", "FBMN", "EB")
+#: The six stages of a standards run, as the Projects tab counts them.
+STANDARDS_STAGES = ("Setup", "Annotation", "Annotation Review", "RT align", "Deposit Review", "Deposit")
 #: Text columns that are clipped instead of wrapped, so rows stay one line high.
-CLIPPED_COLUMNS = ("Release note", "Untargeted detail", "Targeted detail", "Custom detail", "Notes",
-                   "Pending tasks", "Reviewer Notes", "Other Notes")
+CLIPPED_COLUMNS = ("Changes Requested", "Untargeted detail", "Targeted detail", "Custom detail",
+                   "Standards detail", "Notes", "Pending tasks", "Reviewer Notes", "Other Notes")
 
 
 # ---------------------------------------------------------------------------
@@ -257,6 +360,35 @@ def rollup(statuses: Iterable[str]) -> str:
     if any(s in (IN_PROGRESS, DONE) for s in values):
         return IN_PROGRESS
     return NOT_STARTED
+
+
+def section_status(status: str) -> str:
+    """A rollup as a Projects section status: ``na`` reads "none to do"."""
+    return NONE_TO_DO if status == NA else status
+
+
+def decided_status(current: str, rolled: str | None) -> str | None:
+    """New Custom/Standards section status, or None to keep *current*.
+
+    While the project has no rows on that tab (*rolled* is None) the status
+    is a person's call; a blank or unknown value becomes "not yet determined".
+    Once it has rows, it is their rollup ("yes (not started)" for not-started).
+    """
+    if rolled is None:
+        return None if current.strip().lower() in DECIDED_STATUS_CHOICES else NOT_DETERMINED
+    return {NOT_STARTED: YES_NOT_STARTED, NA: NONE_TO_DO}.get(rolled, rolled)
+
+
+def standards_version(version: Any) -> str:
+    """Annotation version ``N-M`` as ``SA<N>+RTA<M>`` (just ``SA<N>`` before any alignment)."""
+    parts = [p.strip() for p in norm(version).split("-") if p.strip()]
+    if not parts:
+        return ""
+    return f"SA{parts[0]}" + (f"+RTA{parts[1]}" if len(parts) > 1 else "")
+
+
+def _numbers(text: str) -> list[int]:
+    return [int(n) for n in re.findall(r"\d+", text)]
 
 
 def local_time(ts: str) -> str:
@@ -385,7 +517,6 @@ def targeted_desired(row: TargetedRow) -> Desired:
         notes[col] = _note(rec)
     upload, summary = row.steps.get("upload"), row.steps.get("summary")
     values["Results link"] = hyperlink((upload or {}).get("link") or (summary or {}).get("link"))
-    values["Release note"] = ((upload or {}).get("detail") or "") if _status(upload) == DONE else ""
     analyst_rec = row.steps.get("curation") or row.steps.get("setup")
     values["Analyst"] = (analyst_rec or {}).get("user", "")
     values["Updated"] = local_time((_latest(row.steps.values()) or {}).get("ts", ""))
@@ -424,7 +555,7 @@ def standards_desired(name: str, entry: dict[str, Any]) -> Desired:
 # Spreadsheet access
 # ---------------------------------------------------------------------------
 class SheetBackend(Protocol):
-    """Row and column indices are 0-based; row 0 is the header."""
+    """Row and column indices are 0-based; the first row (two on the Projects tab) is the header."""
 
     def read(self, tab: str) -> list[list[Any]]: ...
 
@@ -459,16 +590,16 @@ class Table:
     def __init__(self, spec: TabSpec, backend: SheetBackend) -> None:
         self.spec = spec
         self.backend = backend
+        self.top = spec.header_rows
         values = backend.read(spec.name)
-        if not values:
+        if len(values) < self.top:
             raise ValueError(f"Tab {spec.name!r} is empty; run 'metatlas2.sh progress setup-sheet' first.")
-        self.header = [str(h).strip() for h in values[0]]
-        missing = [name for name in spec.required if name not in self.header]
+        self.col = spec.locate(values[:self.top])
+        missing = [spec.title(name) for name in spec.required if name not in self.col]
         if missing:
             raise ValueError(f"Tab {spec.name!r} is missing required columns: {missing}")
-        self.col = {name: i for i, name in enumerate(self.header) if name}
-        width = len(self.header)
-        self.rows: list[list[Any]] = [list(r)[:width] + [""] * (width - len(r)) for r in values[1:]]
+        self.width = width = max(len(r) for r in values[:self.top])
+        self.rows: list[list[Any]] = [list(r)[:width] + [""] * (width - len(r)) for r in values[self.top:]]
         self._key_cols = {self.col[k] for k in spec.key}
         self._index: dict[tuple[str, ...], list[Any]] | None = None
         self._cells: dict[int, dict[int, Any]] = {}
@@ -520,15 +651,15 @@ class Table:
         """Insert *count* empty rows right below the header and return them."""
         if count <= 0:
             return []
-        self.backend.insert_rows(self.spec.name, 1, count)
-        new = [[""] * len(self.header) for _ in range(count)]
+        self.backend.insert_rows(self.spec.name, self.top, count)
+        new = [[""] * self.width for _ in range(count)]
         self.rows[0:0] = new
         self._index = None
         return new
 
     def delete(self, rows: list[list[Any]]) -> None:
         ids = {id(r) for r in rows}
-        indices = [i + 1 for i, r in enumerate(self.rows) if id(r) in ids]
+        indices = [i + self.top for i, r in enumerate(self.rows) if id(r) in ids]
         if not indices:
             return
         self.backend.delete_rows(self.spec.name, sorted(indices, reverse=True))
@@ -540,7 +671,7 @@ class Table:
 
     def flush(self) -> int:
         """Send buffered values and notes. Returns the number of cells written."""
-        position = {id(r): i + 1 for i, r in enumerate(self.rows)}
+        position = {id(r): i + self.top for i, r in enumerate(self.rows)}
         cells = []
         for rid, cols in self._cells.items():
             if rid not in position:
@@ -685,7 +816,7 @@ class _Sync:
 
     def move(self, src: Table, dst: Table, row: list[Any], new_type: str) -> None:
         key = src.key_of(row)
-        values = {name: src.get(row, name) for name in src.header if name}
+        values = {name: src.get(row, name) for name in src.col}
         src.delete([row])
         new_row = dst.insert_top(1)[0]
         for name, value in values.items():
@@ -836,16 +967,17 @@ class _Sync:
                                ("Chrom", meta["chromatography"])):
                 projects.set(row, col, _cell_value(projects.spec.column(col), value))
             projects.set(row, "Priority", NA)
-            projects.set(row, PROJECT_REVIEW, NOT_READY)
-            projects.set(row, RESULTS_SENT, "no")
+            projects.set(row, REVIEW, NOT_READY)
         new_ids = {id(r) for r in new_rows}
 
         untargeted = self.table(UNTARGETED_SPEC)
         targeted, custom = self.table(TARGETED_SPEC), self.table(CUSTOM_SPEC)
+        standards = self.table(STANDARDS_SPEC)
         u_rows: dict[str, list[list[Any]]] = {}
         for r in untargeted.data_rows():
             u_rows.setdefault(untargeted.text(r, "Project"), []).append(r)
         t_rows, c_rows = self.ticked_rows_by_project(targeted), self.ticked_rows_by_project(custom)
+        s_rows = self.standards_rows_by_project(standards)
         for row in projects.data_rows():
             name = projects.text(row, "Project")
             link = jira_link(projects.get(row, "Jira"))
@@ -853,20 +985,46 @@ class _Sync:
                 projects.set(row, "Jira", link)
             before = {c: projects.text(row, c) for c in ("Untargeted", "Targeted")}
             rows = u_rows.get(name, [])
-            u = rollup(untargeted.text(r, c) for r in rows for c in UNTARGETED_STATUS_COLUMNS) if rows \
-                else NOT_STARTED
+            u = self.untargeted_status(untargeted, rows)
             t, t_detail = self.targeted_rollup(targeted, t_rows.get(name, []), NOT_STARTED)
-            c, c_detail = self.targeted_rollup(custom, c_rows.get(name, []), NA)
+            t = section_status(t)
+            c, c_detail = self.targeted_rollup(custom, c_rows.get(name, []), None)
+            s, s_detail = self.standards_rollup(standards, s_rows.get(name, []))
             for col, value in (("Untargeted", u), ("Untargeted detail", self.untargeted_detail(untargeted, rows)),
                                ("Targeted", t), ("Targeted detail", t_detail),
-                               ("Custom Analysis", c), ("Custom detail", c_detail)):
+                               ("Custom detail", c_detail), ("Standards detail", s_detail)):
                 projects.set(row, col, _cell_value(projects.spec.column(col), value))
+            for col, rolled in (("Custom", c), ("Standards", s)):
+                value = decided_status(projects.text(row, col), rolled)
+                if value is not None:
+                    projects.set(row, col, value)
+            for section in SECTIONS:
+                self.default_sent(projects, row, section)
             latest = self.state.latest_ts(name)
             if latest:
                 projects.set(row, "Updated", _cell_value(projects.spec.column("Updated"), local_time(latest)))
             was_ready = id(row) not in new_ids and _ready(before["Untargeted"], before["Targeted"])
-            if _ready(u, t) and not was_ready and projects.text(row, PROJECT_REVIEW).lower() in ("", NOT_READY):
-                projects.set(row, PROJECT_REVIEW, READY_FOR_REVIEW)
+            if _ready(u, t) and not was_ready and projects.text(row, REVIEW).lower() in ("", NOT_READY):
+                projects.set(row, REVIEW, READY_FOR_REVIEW)
+
+    @staticmethod
+    def default_sent(projects: Table, row: list[Any], section: str) -> None:
+        """Sent to User follows its section's Status until someone sets ``yes``: ``na`` while the
+        section has nothing to do, otherwise ``no``."""
+        col = f"{section} sent"
+        current = projects.text(row, col).lower()
+        default = "na" if projects.text(row, section).lower() == NONE_TO_DO else "no"
+        if current not in ("yes", default):
+            projects.set(row, col, default)
+
+    @staticmethod
+    def untargeted_status(table: Table, rows: list[list[Any]]) -> str:
+        """Rollup of a project's Untargeted rows; "none to do" when no polarity has anything to process."""
+        if not rows:
+            return NOT_STARTED
+        if rollup(table.text(r, c) for r in rows for c, _ in UNTARGETED_POLARITY_COLUMNS) == NA:
+            return NONE_TO_DO
+        return section_status(rollup(table.text(r, c) for r in rows for c in UNTARGETED_STATUS_COLUMNS))
 
     @staticmethod
     def untargeted_detail(table: Table, rows: list[list[Any]]) -> str:
@@ -896,7 +1054,50 @@ class _Sync:
         return out
 
     @staticmethod
-    def targeted_rollup(table: Table, rows: list[list[Any]], empty: str) -> tuple[str, str]:
+    def standards_rows_by_project(table: Table) -> dict[str, list[list[Any]]]:
+        """Standards rows under each project their Project cell lists (comma-separated)."""
+        out: dict[str, list[list[Any]]] = {}
+        for row in table.data_rows():
+            for project in split_projects(table.text(row, "Project")):
+                out.setdefault(project, []).append(row)
+        return out
+
+    @staticmethod
+    def standards_rollup(table: Table, rows: list[list[Any]]) -> tuple[str | None, str]:
+        """Rollup status and a one-line summary ("SA1+RTA2 · deposit review · 4/6") of standards rows.
+
+        The six stages are the Standards tab's :data:`STANDARDS_STAGES`;
+        Annotation Review counts as done once it is ``reviewed``, and a deposit
+        made without a preview also finishes Deposit Review. A stage is
+        finished when it is done (or na) on every row; the summary names the
+        first unfinished stage. ``(None, "")`` when there are no rows.
+        """
+        if not rows:
+            return None, ""
+
+        def stage(row: list[Any], col: str) -> str:
+            if col == "Annotation Review":
+                return {REVIEWED: DONE, NOT_READY: NOT_STARTED, "": NOT_STARTED}.get(
+                    table.text(row, col).lower(), IN_PROGRESS)
+            if col == "Deposit Review" and table.text(row, "Deposit") == DONE:
+                return DONE
+            return table.text(row, col) or NOT_STARTED
+
+        grid = [[stage(r, c) for c in STANDARDS_STAGES] for r in rows]
+        finished = [all(g[i] in (DONE, NA) for g in grid) for i in range(len(STANDARDS_STAGES))]
+        failed = [c for i, c in enumerate(STANDARDS_STAGES) if any(g[i] == FAILED for g in grid)]
+        if failed:
+            label = "failed: " + ", ".join(failed).lower()
+        else:
+            label = next((c.lower() for c, ok in zip(STANDARDS_STAGES, finished) if not ok), "complete")
+        versions = sorted({standards_version(table.text(r, "Annotation version")) for r in rows} - {""},
+                          key=_numbers)
+        parts = [", ".join(versions)] if versions else []
+        summary = " · ".join(parts + [label, f"{sum(finished)}/{len(STANDARDS_STAGES)}"])
+        return rollup(s for g in grid for s in g), summary
+
+    @staticmethod
+    def targeted_rollup(table: Table, rows: list[list[Any]], empty: str | None) -> tuple[str | None, str]:
         """Rollup status and a one-line summary ("RTA0+TGA1 · curation · 2/4") of ticked rows."""
         if not rows:
             return empty, ""
@@ -923,14 +1124,16 @@ class _Sync:
 
 
 def _ready(untargeted: str, targeted: str) -> bool:
-    """Whether a project is ready for its targeted/untargeted review: both rollups done (results uploaded)."""
-    return untargeted == DONE and targeted == DONE
+    """Whether a project is ready for its targeted/untargeted review: both sections finished (results
+    uploaded) or with nothing to do, and at least one of them done."""
+    finished = (DONE, NONE_TO_DO)
+    return untargeted in finished and targeted in finished and DONE in (untargeted, targeted)
 
 
 def jira_formula(projects_col: dict[str, int], own_col: dict[str, int]) -> RowFormula:
     """Formula that shows the Projects tab's Jira ticket of the row's project as a link.
 
-    *projects_col* and *own_col* map header names to column indices of the
+    *projects_col* and *own_col* map column names to column indices of the
     Projects tab and of the row's own tab.
     """
     if "Jira" not in projects_col or "Project" not in projects_col:
@@ -1048,29 +1251,35 @@ def setup_spreadsheet(spreadsheet: Any, specs: tuple[TabSpec, ...] = TAB_SPECS, 
     """Create the tracking tabs (idempotent). Returns a list of what was done.
 
     A missing tab is created with headers, dropdowns, checkboxes, colours,
-    a frozen and protected header row and column widths (plus per-owner
-    filter views on Projects). An existing tab only gets missing headers
-    appended, so people's formatting and column order are kept.
+    frozen and protected header rows and column widths (plus section names
+    and per-owner filter views on Projects). An existing tab only gets
+    missing columns appended, so people's formatting and column order are
+    kept.
     """
     actions: list[str] = []
     existing = {ws.title: ws for ws in spreadsheet.worksheets()}
     for spec in specs:
         ws = existing.get(spec.name)
+        top = spec.header_rows
         if ws is not None:
-            header = [str(h).strip() for h in (ws.row_values(1) or [])]
-            missing = [c.name for c in spec.columns if c.name not in header]
+            header = [[str(h).strip() for h in (ws.row_values(i) or [])] for i in range(1, top + 1)]
+            found = spec.locate(header)
+            missing = [c for c in spec.columns if c.name not in found]
             if missing:
-                start = len(header)
+                start = max(len(r) for r in header)
                 if ws.col_count < start + len(missing):
                     ws.add_cols(start + len(missing) - ws.col_count)
-                ws.update(range_name=f"{col_letter(start)}1:{col_letter(start + len(missing) - 1)}1",
-                          values=[missing])
-                actions.append(f"{spec.name}: appended missing columns {missing}")
+                values = [[c.header for c in missing]]
+                if top > 1:
+                    values.insert(0, [c.group for c in missing])
+                ws.update(range_name=f"{col_letter(start)}1:{col_letter(start + len(missing) - 1)}{top}",
+                          values=values)
+                actions.append(f"{spec.name}: appended missing columns {[spec.title(c.name) for c in missing]}")
             else:
                 actions.append(f"{spec.name}: exists, unchanged")
             continue
         ws = spreadsheet.add_worksheet(title=spec.name, rows=rows, cols=len(spec.columns))
-        ws.update(range_name=f"A1:{col_letter(len(spec.columns) - 1)}1", values=[[c.name for c in spec.columns]])
+        ws.update(range_name=f"A1:{col_letter(len(spec.columns) - 1)}{top}", values=spec.header_values())
         spreadsheet.batch_update({"requests": format_requests(ws.id, spec, rows)})
         actions.append(f"{spec.name}: created")
     titles = [ws.title for ws in spreadsheet.worksheets()]
@@ -1080,26 +1289,54 @@ def setup_spreadsheet(spreadsheet: Any, specs: tuple[TabSpec, ...] = TAB_SPECS, 
     return actions
 
 
+#: Description of the (warning-only) protected range over a tab's header rows.
+HEADER_PROTECTION = "Header rows: the progress sync finds columns by these names."
+
+
 def format_requests(sheet_id: int, spec: TabSpec, rows: int) -> list[dict[str, Any]]:
     """Sheets API requests that format a freshly created tab."""
+    requests = header_requests(sheet_id, spec, rows)
+    requests.append({"addProtectedRange": {"protectedRange": {
+        "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": spec.header_rows},
+        "warningOnly": True,
+        "description": HEADER_PROTECTION,
+    }}})
+    requests += column_format_requests(sheet_id, spec, rows)
+    if spec.name == pcfg.TAB_PROJECTS:
+        requests += filter_view_requests(sheet_id, spec)
+    return requests
+
+
+def header_requests(sheet_id: int, spec: TabSpec, rows: int) -> list[dict[str, Any]]:
+    """Frozen bold header row(s) of a tab whose columns are in spec order. With sections: the section
+    names merged and centred over their columns, and a line down each side of every section."""
+    top = spec.header_rows
     requests: list[dict[str, Any]] = [
-        {"updateSheetProperties": {"properties": {"sheetId": sheet_id, "gridProperties": {"frozenRowCount": 1}},
+        {"updateSheetProperties": {"properties": {"sheetId": sheet_id, "gridProperties": {"frozenRowCount": top}},
                                    "fields": "gridProperties.frozenRowCount"}},
         {"repeatCell": {
-            "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1},
+            "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": top},
             "cell": {"userEnteredFormat": {"textFormat": {"bold": True}, "wrapStrategy": "WRAP",
                                            "backgroundColor": _hex_color("#f1f3f4")}},
             "fields": "userEnteredFormat(textFormat,wrapStrategy,backgroundColor)",
         }},
-        {"addProtectedRange": {"protectedRange": {
-            "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1},
-            "warningOnly": True,
-            "description": "Header row: the progress sync finds columns by these names.",
-        }}},
     ]
-    requests += column_format_requests(sheet_id, spec, rows)
-    if spec.name == pcfg.TAB_PROJECTS:
-        requests += filter_view_requests(sheet_id, spec)
+    if top == 1:
+        return requests
+    requests.append({"repeatCell": {
+        "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1},
+        "cell": {"userEnteredFormat": {"horizontalAlignment": "CENTER", "backgroundColor": _hex_color("#dde3ea")}},
+        "fields": "userEnteredFormat(horizontalAlignment,backgroundColor)",
+    }})
+    line = {"style": "SOLID", "color": _hex_color("#9aa0a6")}
+    for _, start, end in spec.group_runs():
+        if end - start > 1:
+            requests.append({"mergeCells": {"mergeType": "MERGE_ALL", "range": {
+                "sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1,
+                "startColumnIndex": start, "endColumnIndex": end}}})
+        requests.append({"updateBorders": {"range": {
+            "sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": rows,
+            "startColumnIndex": start, "endColumnIndex": end}, "left": line, "right": line}})
     return requests
 
 
@@ -1107,10 +1344,11 @@ def column_format_requests(sheet_id: int, spec: TabSpec, rows: int,
                            widths: dict[str, int] | None = None) -> list[dict[str, Any]]:
     """Widths, dropdowns, checkboxes, clipping and value colours of a tab whose columns are in spec order.
 
-    *widths* overrides the spec's width of some columns.
+    *widths* overrides the spec's width of some columns (by column name).
     """
     requests: list[dict[str, Any]] = []
     colored_ranges = []
+    top = spec.header_rows
     for index, col in enumerate(spec.columns):
         def col_range(start: int, index: int = index) -> dict[str, int]:
             return {"sheetId": sheet_id, "startRowIndex": start, "endRowIndex": rows,
@@ -1125,16 +1363,16 @@ def column_format_requests(sheet_id: int, spec: TabSpec, rows: int,
             rule = {"condition": {"type": "ONE_OF_LIST",
                                   "values": [{"userEnteredValue": v} for v in col.choices]},
                     "showCustomUi": True, "strict": col.owner != "M"}
-            # From the header row, so rows inserted at row 2 fall inside the range.
-            colored_ranges.append(col_range(0))
+            # From the (last) header row, so rows inserted right below it fall inside the range.
+            colored_ranges.append(col_range(top - 1))
         elif col.kind == CHECKBOX:
             rule = {"condition": {"type": "BOOLEAN"}}
         elif col.kind == DATE:
             rule = {"condition": {"type": "DATE_IS_VALID"}, "strict": False}
         if rule is not None:
-            requests.append({"setDataValidation": {"range": col_range(1), "rule": rule}})
+            requests.append({"setDataValidation": {"range": col_range(top), "rule": rule}})
         if col.name in CLIPPED_COLUMNS:
-            requests.append({"repeatCell": {"range": col_range(1),
+            requests.append({"repeatCell": {"range": col_range(top),
                                             "cell": {"userEnteredFormat": {"wrapStrategy": "CLIP"}},
                                             "fields": "userEnteredFormat.wrapStrategy"}})
     if colored_ranges:
@@ -1155,7 +1393,8 @@ def filter_view_requests(sheet_id: int, spec: TabSpec) -> list[dict[str, Any]]:
     names = [c.name for c in spec.columns]
     return [{"addFilterView": {"filter": {
         "title": f"{owner} · newest first",
-        "range": {"sheetId": sheet_id, "startRowIndex": 0, "startColumnIndex": 0, "endColumnIndex": len(names)},
+        "range": {"sheetId": sheet_id, "startRowIndex": spec.header_rows - 1, "startColumnIndex": 0,
+                  "endColumnIndex": len(names)},
         "sortSpecs": [{"dimensionIndex": names.index("Acquired"), "sortOrder": "DESCENDING"}],
         "filterSpecs": [{"columnIndex": names.index("Owner"), "filterCriteria": {
             "condition": {"type": "TEXT_EQ", "values": [{"userEnteredValue": owner}]}}}],

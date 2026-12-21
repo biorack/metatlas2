@@ -19,7 +19,8 @@ Units and their steps:
 
 Only units with an *origin* event (untargeted ``discovered``, targeted and
 standards ``setup``) produce sheet rows, so jobs that started before
-tracking went live never appear half-filled.
+tracking went live never appear half-filled. A project gets a Projects row
+once any of its untargeted, targeted or standards units has one.
 """
 
 from __future__ import annotations
@@ -70,6 +71,11 @@ def parse_project_name(name: str) -> dict[str, str]:
         "proposal": part(3),
         "chromatography": part(7),
     }
+
+
+def split_projects(value: Any) -> list[str]:
+    """Project names in a standards run's ``project`` (comma-separated)."""
+    return [p.strip() for p in str(value or "").split(",") if p.strip()]
 
 
 def run_key(project: str, rta: Any, tga: Any) -> str:
@@ -325,7 +331,7 @@ class ProgressState:
                 if previous is None or int(value) >= int(previous):
                     entry["meta"][field_name] = int(value)
         _set_step(entry["steps"], step, rec)
-        return {("standards", name)}
+        return {("standards", name)} | {("project", p) for p in split_projects(entry["meta"].get("project"))}
 
     # -- derived views -----------------------------------------------------------
     def untargeted(self, project: str) -> dict[str, Any] | None:
@@ -387,11 +393,17 @@ class ProgressState:
         return [k for k, run in self.data["targeted_runs"].items()
                 if run.get("project") == project and run.get("origin")]
 
+    def standards_of_project(self, project: str) -> list[dict[str, Any]]:
+        """Standards runs (with an origin event) whose input lists *project*."""
+        return [e for e in self.data["standards"].values()
+                if e.get("origin") and project in split_projects(e["meta"].get("project"))]
+
     def project_has_origin(self, project: str) -> bool:
-        return self.untargeted(project) is not None or bool(self.runs_of_project(project))
+        return (self.untargeted(project) is not None or bool(self.runs_of_project(project))
+                or bool(self.standards_of_project(project)))
 
     def latest_ts(self, project: str) -> str:
-        """Latest event time across a project's untargeted and targeted steps."""
+        """Latest event time across a project's untargeted, targeted and standards steps."""
         stamps: list[str] = []
         entry = self.data["untargeted"].get(project)
         if entry:
@@ -402,6 +414,8 @@ class ProgressState:
         for analysis in self.data["targeted_analyses"].values():
             if analysis.get("project") == project:
                 stamps += [rec.get("ts", "") for rec in analysis["steps"].values()]
+        for entry in self.standards_of_project(project):
+            stamps += [rec.get("ts", "") for rec in entry["steps"].values()]
         return max(stamps, default="")
 
     def unit_events(self, unit: str) -> list[tuple[str, str, dict[str, Any]]]:
