@@ -10,14 +10,14 @@ PROJECT:
   include_adducts:
     - "[M+H]+"
     - "[M+Na]+"
-    - "[M-H2O+H]+"
+    - "[M+H-H2O]+"
     - "[M+K]+"
     - "[M+NH4]+"
     - "[M]+"
     - "[M+2H]2+"
     - "[M-H]-"
     - "[M+Cl]-"
-    - "[M-H2O-H]-"
+    - "[M-H-H2O]-"
     - "[M]-"
     - "[M-2H]2-"
 
