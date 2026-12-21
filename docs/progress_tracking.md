@@ -2,7 +2,7 @@
 
 **Sheet:** [Metabolomics_Tracking](https://docs.google.com/spreadsheets/d/1cREKk1Z53ovr1Xa0tkmv_ecnT0vgTJ9HAlo1GQc30bE)
 
-The targeted, untargeted and standards-annotation workflows record their progress as they run. Every 15 minutes a sync job writes that progress to the "Metabolomics_Tracking" Google Sheet, so anyone can see where each project stands.
+The targeted, untargeted, custom analysis, and new reference standards annotation workflows record their progress as they run. Every 15 minutes a sync job writes that progress to the "Metabolomics_Tracking" Google Sheet, so anyone can see where each project stands.
 
 - [Part 1: Reading the sheet](#part-1-reading-the-sheet) is for supervisors and anyone who reviews or reports on projects.
 - [Part 2: How the tracker works](#part-2-how-the-tracker-works) is for developers and analysts who run the workflows.
@@ -15,17 +15,17 @@ The targeted, untargeted and standards-annotation workflows record their progres
 
 | Tab | One row per | Use it to |
 |---|---|---|
-| **Projects** | Project (one chromatography run) | See every project at a glance and record decisions, reviews and deliveries |
-| **Untargeted** | Project × polarity | Follow MZmine, FBMN, Everything Bagel, GNPS2 download and upload |
-| **Targeted** | Project × RTA × TGA × polarity × atlas | Follow setup, RT alignment, auto-ID, curation, summary and upload |
+| **Projects** | Project (one chromatography run) | See every project at a glance and record decisions, reviews, and deliveries |
+| **Untargeted** | Project × polarity | Follow MZmine, FBMN, Everything Bagel, GNPS2 download, and upload |
+| **Targeted** | Project × RTA × TGA × polarity × atlas | Follow setup, RT alignment, auto-ID, curation, summary, and upload |
 | **Custom** | Same as Targeted, for custom analyses | Same as Targeted |
-| **Standards** | Standards annotation run | Follow setup, annotation, review, RT alignment and deposit |
+| **Standards** | Standards annotation run | Follow setup, annotation, review, RT alignment, and deposit |
 
 New rows appear at the top. You can delete rows you don't need; a deleted row only comes back if that analysis has new activity.
 
 ## Status values
 
-Each step cell on the Untargeted, Targeted, Custom and Standards tabs shows one of these:
+Each step cell on the Untargeted, Targeted, Custom, and Standards tabs shows one of these:
 
 | Value | Meaning |
 |---|---|
@@ -35,7 +35,7 @@ Each step cell on the Untargeted, Targeted, Custom and Standards tabs shows one 
 | `failed` | Finished with an error |
 | `na` | Doesn't apply (for example, a polarity with no files, or upload turned off) |
 
-Hover over a step cell to see when it changed, who ran it and any details, such as the error message or feature counts.
+Hover over a step cell to see when it changed, who ran it, and any details, such as the error message or feature counts.
 
 ## The Projects tab
 
@@ -50,13 +50,13 @@ The Projects tab has two header rows: section names on top, column names underne
 | **Custom** | Status, Detail, Sent to User |
 | **Standards** | Status, Detail, Sent to User |
 
-Notes, Pending tasks and Updated come last, outside any section.
+Notes, Pending tasks, and Updated come last, outside any section.
 
 ### Jira and Project Details
 
 - **Ticket No.**: type the Jira ticket number (for example `374`). It becomes a link to `USA-374`, and the other tabs show the same link.
-- **Priority**: `high`, `medium`, `low` or `na` (the starting value). Set it from the Jira ticket.
-- **Owner, Acquired, Proposal, PI, Chrom**: filled in from the project name when the row is created. You can correct them.
+- **Priority**: `high`, `medium`, `low`, or `na` (the starting value). Set it from the Jira ticket.
+- **Owner, Acquired, Proposal, PI, and Chrom**: filled in from the project name when the row is created. You can correct them.
 
 ### Status
 
@@ -77,22 +77,22 @@ Notes, Pending tasks and Updated come last, outside any section.
 | `not yet determined` | Starting value |
 | `none to do` | You: the project doesn't need this |
 | `yes (not started)` | You: the project needs this, but work hasn't started |
-| `in-progress`, `done`, `failed` | Set automatically once the project has rows on the Custom or Standards tab |
+| `in-progress`, `done`, or `failed` | Set automatically once the project has rows on the Custom or Standards tab |
 
 ### Detail
 
 | Section | Example | What it shows |
 |---|---|---|
-| Untargeted | `NEG: 1/3 · POS: 2/2` | For each polarity, how many of MZmine, FBMN and EB are done, out of those that apply. `error` if any failed |
+| Untargeted | `NEG: 1/3 · POS: 2/2` | For each polarity, how many of MZmine, FBMN, and EB are done, out of those that apply. `error` if any failed |
 | Targeted | `RTA0+TGA1 · curation · 2/4` | The runs being tracked, the first step not yet finished, and how many rows are finished |
 | Custom | Same as Targeted | Same as Targeted |
 | Standards | `SA1+RTA2 · deposit review · 4/6` | The annotation version (SA = annotation run, RTA = RT alignment run), the current stage, and how many of the six stages are finished |
 
-The six standards stages are Setup, Annotation, Annotation Review, RT align, Deposit Review and Deposit. Annotation Review counts as finished once it's set to `reviewed`.
+The six standards stages are Setup, Annotation, Annotation Review, RT align, Deposit Review, and Deposit. Annotation Review counts as finished once it's set to `reviewed`.
 
 ### Review
 
-**Targeted › Review** starts as `not-ready` and changes to `ready-for-review` on its own once the project's untargeted and targeted work is finished (both `done`, or one `done` and the other `none to do`). Custom and Standards aren't waited for.
+**Targeted › Review** (`not-ready`, `ready-for-review`, `reviewed`, or `changes-requested`) starts as `not-ready` and changes to `ready-for-review` on its own once the project's untargeted and targeted work is finished (both `done`, or one `done` and the other `none to do`). Custom and Standards aren't waited for.
 
 After reviewing, set it to:
 
@@ -101,28 +101,28 @@ After reviewing, set it to:
 
 ### Sent to User
 
-Each section has a **Sent to User** column (`no`, `yes` or `na`). It shows `na` when that section's Status is `none to do` and `no` otherwise. Set it to `yes` when the results for that section have gone to the user.
+Each section has a **Sent to User** column (`no`, `yes`, or `na`). It shows `na` when that section's Status is `none to do` and `no` otherwise. Set it to `yes` when the results for that section have gone to the user.
 
 ## The other tabs
 
-**Untargeted.** Step columns MZmine, FBMN, EB, GNPS2 download and Upload, plus links to the FBMN and EB jobs and the zip on Google Drive. **in_user_folder** turns `no` when the upload finishes; set it to `yes` on both polarity rows once the zip is in the user's folder.
+**Untargeted.** Step columns MZmine, FBMN, EB, GNPS2 download, and Upload, plus links to the FBMN job, the EB job, and the zip on Google Drive. **in_user_folder** (`yes`, `no`, or `na`) starts as `na` and turns `no` when the upload finishes; set it to `yes` on both polarity rows once the zip is in the user's folder.
 
-**Targeted and Custom.** Step columns Setup, RT align, Auto-ID, Curation, Summary and Upload, plus the Drive **Results link**. Hover over the Upload cell for the Jira release text. Two columns control the rollup:
+**Targeted and Custom.** Step columns Setup, RT align, Auto-ID, Curation, Summary, and Upload, plus the Drive **Results link**. Hover over the Upload cell for the Jira release text. Two columns control the rollup:
 
-- **Type** (`standard` / `custom`): which tab the row belongs on. Changing it moves the row to the other tab at the next sync.
+- **Type** (`standard` or `custom`): which tab the row belongs on. Changing it moves the row to the other tab at the next sync.
 - **Rollup** (checkbox): whether the row counts toward the project's Status and Detail. The newest RTA/TGA of each analysis is ticked automatically. Tick a different row if an older run is the one that matters.
 
-**Standards.** Step columns Setup, Annotation, RT align, Deposit Review and Deposit, plus the run's projects, annotation version and Drive link. **Annotation Review** changes to `ready-for-review` when an annotation run is finished; set it to `reviewed` or `changes-requested` and use **Reviewer Notes** for comments.
+**Standards.** Step columns Setup, Annotation, RT align, Deposit Review, and Deposit, plus the run's projects, annotation version, and Drive link. **Annotation Review** (`not-ready`, `ready-for-review`, `reviewed`, or `changes-requested`) starts as `not-ready` and changes to `ready-for-review` when an annotation run is finished; set it to `reviewed` or `changes-requested`, and use **Reviewer Notes** for comments.
 
 ## What you can edit
 
 | Columns | What happens to your edits |
 |---|---|
 | Notes, Pending tasks, Changes Requested, Reviewer Notes, Other Notes, and any columns you add | Never touched by the sync |
-| Ticket No., Priority, Project Details, Review, Custom and Standards Status, Sent to User, in_user_folder, Annotation Review, Type, Rollup | Kept. The sync only changes them at the moments described above |
-| Step columns, Untargeted and Targeted Status, every Detail, links, Analyst, Updated | Overwritten by the sync. Don't edit these |
+| Ticket No., Priority, Project Details, Review, Custom and Standards Status, Sent to User, in_user_folder, Annotation Review, Type, and Rollup | Kept. The sync only changes them at the moments described above |
+| Step columns, Untargeted and Targeted Status, every Detail, links, Analyst, and Updated | Overwritten by the sync. Don't edit these |
 
-You can reorder, hide or add columns. Don't rename the column or section headers: the sync finds columns by their names. Keep Status, Detail and Sent to User under their own section, since that's how the sync tells them apart.
+You can reorder, hide, or add columns. Don't rename the column or section headers: the sync finds columns by their names. Keep Status, Detail, and Sent to User under their own section, since that's how the sync tells them apart.
 
 ---
 
@@ -139,10 +139,10 @@ scron, every 15 min: metatlas2.sh progress sync
 
 - Each workflow step writes a small JSON event file. No action is needed from the analyst, and recording never stops or slows a run: if the file can't be written, the workflow logs a warning and carries on.
 - The sync job is the only thing that writes to the sheet. It updates just the rows with new events, then saves its place. If a sync fails, the next one retries the same events.
-- A row is created only when its first event arrives: untargeted discovery, targeted setup or standards setup.
+- A row is created only when its first event arrives: untargeted discovery, targeted setup, or standards setup.
 - Recording works on NERSC only.
 
-Code lives in `metatlas2/progress/`: `events.py` records events, `state.py` folds them, `sheet.py` writes the sheet and `run_progress.py` is the command line.
+Code lives in `metatlas2/progress/`: `events.py` records events, `state.py` folds them, `sheet.py` writes the sheet, and `run_progress.py` is the command line.
 
 ## What each workflow records
 
@@ -163,8 +163,8 @@ The NEG and POS rows are created when Step 1 discovers the project. After that, 
 
 | Column | `in-progress` | `done` / `failed` / `na` |
 |---|---|---|
-| MZmine | Job queued | LIMS `07 complete`, `09 error`, `12 not relevant` |
-| FBMN | GNPS2 job submitted | LIMS `07 complete`, `09 error`, `12 not relevant` |
+| MZmine | Job queued | LIMS `07 complete`, `09 error`, or `12 not relevant` |
+| FBMN | GNPS2 job submitted | LIMS `07 complete`, `09 error`, or `12 not relevant` |
 | EB | Everything Bagel submitted | GNPS2 DONE or FAILED, checked by the `EB_Status` step. `na` if EB submission is off |
 | GNPS2 download | | Results downloaded, or the download failed |
 | Upload | | Zip on Google Drive. `na` when the project has too few features or upload is off |
@@ -206,7 +206,7 @@ metatlas2.sh progress set-type custom --project PROJECT --rta 0 --tga 2 --polari
 | `metatlas2.sh progress sync` | Fold new events and update the sheet (scron runs this every 15 minutes) |
 | `metatlas2.sh progress sync --dry-run` | Show what would change without writing anything |
 | `metatlas2.sh progress sync --all` | Rewrite every tracked row, including deleted ones |
-| `metatlas2.sh progress setup-sheet` | Create or repair the tabs, headers, dropdowns, colours and filter views. Safe to rerun |
+| `metatlas2.sh progress setup-sheet` | Create or repair the tabs, headers, dropdowns, colours, and filter views. Safe to rerun |
 | `metatlas2.sh progress set-type {custom\|standard} ...` | Move a targeted run between the Targeted and Custom tabs |
 | `metatlas2.sh progress show UNIT` | Print the latest status of each step for a project or standards run, including events not synced yet |
 

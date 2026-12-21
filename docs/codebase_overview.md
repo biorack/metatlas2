@@ -94,7 +94,7 @@ metatlas2/
 | `logging_config.py` (`lcf`) | Sets up logging to point to scripts where each step takes place for transparency |
 | `add_atlases_to_db.py` | Adds new atlases (sets of compounds) to main database via config |
 | `add_compounds_to_db.py` | Adds new compounds to main database so they are findable |
-| `add_msms_refs_to_db.py` | Adds MS/MS reference spectra to the main database from `.jsonl` files |
+| `add_msms_refs_to_db.py` | Adds MS/MS reference spectra to the main database from metatlas `.tab` files |
 | `get_atlases_from_db.py` | Fetches and exports atlas data from the main database |
 | `get_db_table.py` | Exports any table from the main DuckDB as a CSV file |
 | `update_tags.py` | Adds/removes/retags centralized atlas tags (see [update_centralized_atlas_tags.md](update_centralized_atlas_tags.md)) |

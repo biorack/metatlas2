@@ -153,7 +153,7 @@ Tests for `metatlas2.sh add-atlases` (`add_atlases_to_db.py`):
 |---|---|
 | `test_add_atlases_creates_atlas_in_db` | Running add-atlases creates an atlas record in the database |
 | `test_add_atlases_correct_compound_count` | Atlas compound count matches the input TSV |
-| `test_add_atlases_compound_associations` | `atlas_compound_associations` table is populated correctly |
+| `test_add_atlases_compounds_associated_with_atlas` | Each TSV compound gets a `compound_mzrt` row linked to the new atlas |
 
 ### `TestRunWorkflow`
 

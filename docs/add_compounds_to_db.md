@@ -69,9 +69,6 @@ These columns are used if present. Missing numeric columns are set to `0.0` or e
 | `pubchem_cid` | PubChem compound ID. |
 | `cas_number` | CAS registry number. |
 | `synonyms` | Semicolon-separated list of synonyms. |
-| `classes` | Classification labels (e.g. `Amino acid`). Stored in the `classes` column of the `compounds` table. |
-| `pathways` | Pathway associations. Stored in the `pathways` column of the `compounds` table. |
-| `tags` | Free-text tags. Stored in the `tags` column of the `compounds` table. |
 
 ---
 

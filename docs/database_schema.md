@@ -11,14 +11,12 @@ This document describes the metatlas2 database schema, table structure, and how 
   - [compounds Table](#compounds-table)
   - [compound_mzrt Table](#compound_mzrt-table)
   - [atlases Table](#atlases-table)
-  - [atlas_compound_associations Table](#atlas_compound_associations-table)
   - [projects Table](#projects-table)
   - [msms_refs Table](#msms_refs-table)
 - [Project Database Schema](#project-database-schema)
   - [lcmsruns Table](#lcmsruns-table)
   - [atlases Table (Project)](#atlases-table-project)
   - [compound_mzrt Table (Project)](#compound_mzrt-table-project)
-  - [atlas_compound_associations Table (Project)](#atlas_compound_associations-table-project)
   - [rt_alignment Table](#rt_alignment-table)
   - [workflow_runs Table](#workflow_runs-table)
   - [project_config Table](#project_config-table)
@@ -46,7 +44,6 @@ Metatlas2 uses lightweight **DuckDB** for data storage. The system maintains two
   - Compound metadata (chemical structures, identifiers, PubChem data)
   - Reference RT/MZ data (`compound_mzrt` entries, added when atlases are created)
   - Reference atlases (curated sets of compounds)
-  - Compound-atlas associations (one compound can belong to many atlases)
   - MS/MS reference spectra (`msms_refs`)
   - Project registry (tracks all projects for meta-analysis)
 
@@ -72,7 +69,7 @@ This separation allows for:
 
 ## Main Database Schema
 
-The main database contains six core tables.
+The main database contains five core tables.
 
 ### compounds Table
 
@@ -83,53 +80,56 @@ Stores immutable chemical compound metadata. Each compound represents a unique m
 | `compound_uid` | TEXT (PK) | Unique identifier (e.g., `cmp-a1b2c3...`) |
 | `label` | TEXT | Canonical compound name used for display |
 | `compound_name` | TEXT | Vendor-provided compound name |
-| `inchi_key` | TEXT | InChI Key (molecular structure hash) |
+| `inchi_key` | TEXT (UNIQUE) | InChI Key (molecular structure hash); NULL for custom compounds |
 | `inchi` | TEXT | Full InChI string |
 | `smiles` | TEXT | SMILES structure notation |
 | `formula` | TEXT | Molecular formula |
-| `classes` | TEXT | Classification terms |
-| `pathways` | TEXT | Biochemical pathways |
-| `tags` | TEXT | Custom tags |
-| `mono_isotopic_molecular_weight` | REAL | Monoisotopic molecular weight |
+| `mono_isotopic_molecular_weight` | DOUBLE | Monoisotopic molecular weight |
 | `iupac_name` | TEXT | IUPAC systematic name |
 | `pubchem_cid` | TEXT | PubChem compound ID |
 | `cas_number` | TEXT | CAS registry number |
 | `synonyms` | TEXT | Alternative names |
 | `created_by` | TEXT | Username of creator |
-| `created_date` | TEXT | ISO timestamp of creation |
+| `created_date` | TIMESTAMP | When the row was created |
+| `isomeric_smiles` | TEXT | Isomeric SMILES (PubChem) |
+| `molecular_weight` | DOUBLE | Average molecular weight (PubChem) |
+| `xlogp`, `tpsa`, `complexity` | DOUBLE | Computed descriptors (PubChem) |
+| `charge`, `heavy_atom_count`, `hbd_count`, `hba_count`, `rotatable_bond_count` | INTEGER | Computed counts (PubChem) |
+| `chebi_id`, `chembl_id`, `hmdb_id`, `kegg_id`, `drugbank_id`, `metabolomics_workbench_id` | TEXT | Cross-reference identifiers (PubChem "Other Identifiers", ChEBI) |
+| `wikipedia_url` | TEXT | English Wikipedia article URL |
+| `pubchem_retrieval_date` | TEXT | When the PubChem data was fetched |
+| `modelseed_id`, `metacyc_id` | TEXT | ModelSEED and MetaCyc identifiers |
 
 **Key Points**:
 - `compound_uid` is the primary key used to reference compounds throughout the system
-- `inchi_key` provides a standard, collision-resistant molecular identifier; duplicate InChIKeys are rejected on insert
+- `inchi_key` provides a standard, collision-resistant molecular identifier; a UNIQUE constraint rejects duplicates. Custom compounds (from `add-atlases --custom`) have no InChIKey and store NULL, which the constraint allows any number of times
 - Chemical properties (InChI, SMILES, formula) are immutable once created
+- The PubChem page URL is not stored: `get_compound_metadata` returns it as a derived `pubchem_compound_url` column built from `pubchem_cid`
 
 ### compound_mzrt Table
 
-Stores retention time (RT) and mass-to-charge ratio (m/z) reference data for compounds. A single compound can have multiple mzrt entries for different adducts, chromatography methods, or confidence levels. New entries are created whenever an atlas is added via `add_atlases_to_db.py`.
+Stores the compounds of each atlas: one row per atlas entry, with its retention time (RT) and mass-to-charge ratio (m/z) targets. A single compound can have many rows, one for each atlas and adduct it appears in. New rows are created whenever an atlas is added via `add_atlases_to_db.py`. This table schema is **shared** between the main database and project databases.
 
 | Column | Type | Description |
 |--------|------|-------------|
 | `mz_rt_uid` | TEXT (PK) | Unique identifier (e.g., `mzrt-x1y2z3...`) |
-| `compound_uid` | TEXT | Links to compounds table |
+| `atlas_uid` | TEXT | The atlas this entry belongs to |
+| `association_order` | INTEGER | Position of the entry within its atlas |
+| `compound_uid` | TEXT | Links to the main database `compounds` table |
 | `prev_mz_rt_uid` | TEXT | UID of the parent mzrt entry (for derived/updated entries) |
 | `label` | TEXT | Canonical compound name from the atlas entry |
-| `inchi_key` | TEXT | Denormalized for convenience |
 | `adduct` | TEXT | Adduct form (e.g., `[M+H]+`, `[M-H]-`) |
-| `rt_space` | TEXT | RT space identifier (e.g., `HF_Aug2019`) |
-| `rt_peak` | REAL | Peak retention time (minutes) |
-| `rt_min` | REAL | RT window start (minutes) |
-| `rt_max` | REAL | RT window end (minutes) |
-| `mz` | REAL | Mass-to-charge ratio |
-| `mz_tolerance` | REAL | m/z tolerance (ppm) |
-| `chromatography` | TEXT | Chromatography type (e.g., `hilicz`, `c18`) |
-| `polarity` | TEXT | Ionization polarity (`positive` or `negative`) |
-| `confidence` | TEXT | Identification confidence level |
-| `source` | TEXT | Data origin (e.g., file path, reference) |
+| `rt_peak` | DOUBLE | Peak retention time (minutes) |
+| `rt_min` | DOUBLE | RT window start (minutes) |
+| `rt_max` | DOUBLE | RT window end (minutes) |
+| `mz` | DOUBLE | Mass-to-charge ratio |
+| `mz_tolerance` | DOUBLE | m/z tolerance (ppm) |
+| `confidence` | TEXT | Identification confidence level (optional atlas input column) |
 | `identification_notes` | TEXT | Notes about expected peak characteristics, displayed in the curation GUI |
-| `created_by` | TEXT | Username of creator |
-| `created_date` | TEXT | ISO timestamp of creation |
 
 **Key Points**:
+- Each row belongs to exactly one atlas; load an atlas with `WHERE atlas_uid = ? ORDER BY association_order`
+- Compound identity (`inchi_key`, structure, identifiers) comes from `compounds` via `compound_uid`; chromatography, polarity, provenance and source come from the row's atlas
 - Each entry represents a specific adduct of a compound under specific conditions
 - RT values define the expected elution window for targeted extraction (minutes)
 - `mz_tolerance` defines the m/z extraction window (typically 5–20 ppm)
@@ -153,7 +153,7 @@ Defines collections of compounds for targeted analysis. Atlases organize compoun
 | `rt_alignment_number` | INTEGER | RT alignment iteration (project DB only) |
 | `analysis_number` | INTEGER | Analysis iteration (project DB only) |
 | `created_by` | TEXT | Username of creator |
-| `created_date` | TEXT | ISO timestamp of creation |
+| `created_date` | TIMESTAMP | When the row was created |
 | `source` | TEXT | File path or origin reference |
 
 **Atlas Stages** (values of `atlas_stage`):
@@ -164,28 +164,8 @@ Defines collections of compounds for targeted analysis. Atlases organize compoun
 
 **Key Points**:
 - Each atlas targets a specific analytical method (analysis type, chromatography, polarity)
-- Atlases are collections; actual compounds are linked via `atlas_compound_associations`
+- Atlases are collections; their compounds are the `compound_mzrt` rows with the atlas's `atlas_uid`
 - The `analysis_name` field (new vs. old schema) allows multiple named variants of the same analysis type
-
-### atlas_compound_associations Table
-
-Junction table linking atlases to their constituent compounds and mzrt entries. This table schema is **shared** between the main database and project databases.
-
-| Column | Type | Description |
-|--------|------|-------------|
-| `association_uid` | TEXT (PK) | Unique association identifier |
-| `atlas_uid` | TEXT (FK) | References atlases table |
-| `compound_uid` | TEXT | Compound UID |
-| `mz_rt_uid` | TEXT | References compound_mzrt table |
-| `association_order` | INTEGER | Display/processing order |
-| `created_by` | TEXT | Username of creator |
-| `created_date` | TEXT | ISO timestamp of creation |
-
-**Key Points**:
-- Enables many-to-many relationship between atlases and compounds
-- Each association links to a specific mzrt entry (adduct + method combination)
-- `association_order` preserves compound ordering within the atlas
-- In the main database, `atlas_uid` has a foreign key constraint; in project databases it does not
 
 ### projects Table
 
@@ -197,7 +177,7 @@ Tracks all projects created with metatlas2 for meta-analysis and project discove
 | `project_name` | TEXT | Project name |
 | `project_db_path` | TEXT | Absolute path to project database file |
 | `created_by` | TEXT | Username of creator |
-| `created_date` | TEXT | ISO timestamp of creation |
+| `created_date` | TIMESTAMP | When the row was created |
 
 **Key Points**:
 - Automatically populated when a project is set up via `Project.setup()`
@@ -214,33 +194,32 @@ Stores MS/MS reference spectra for compound identification. Populated via `metat
 | `database` | TEXT | Source database name (e.g., `metatlas`, `mzcloud`) |
 | `ref_id` | TEXT | Reference spectrum ID in the source database |
 | `name` | TEXT | Compound name from the reference |
-| `inchi_key` | TEXT | InChI Key for matching to compounds |
-| `precursor_mz` | REAL | Precursor m/z |
+| `inchi_key` | TEXT | InChI Key for matching to compounds (NULL when the library gives none) |
+| `precursor_mz` | DOUBLE | Precursor m/z |
 | `polarity` | TEXT | Ionization polarity (`positive` or `negative`) |
-| `adduct` | TEXT | Adduct form |
+| `adduct` | TEXT | Adduct form, charge carrier first (e.g. `[M+H-H2O]+`, never `[M-H2O+H]+`) |
 | `fragmentation_method` | TEXT | Fragmentation method (e.g., `HCD`) |
-| `collision_energy` | REAL | Collision energy (eV) |
+| `collision_energy` | DOUBLE | Collision energy (eV) |
 | `instrument` | TEXT | Instrument name |
 | `instrument_type` | TEXT | Instrument type |
-| `formula` | TEXT | Molecular formula |
-| `mono_isotopic_molecular_weight` | REAL | Monoisotopic molecular weight |
-| `inchi` | TEXT | Full InChI string |
-| `smiles` | TEXT | SMILES string |
-| `mz` | REAL[] | Array of fragment m/z values |
-| `intensities` | REAL[] | Array of fragment intensities |
+| `mz` | DOUBLE[] | Array of fragment m/z values |
+| `intensities` | DOUBLE[] | Array of fragment intensities |
 | `created_by` | TEXT | Username of creator |
-| `created_date` | TEXT | ISO timestamp of creation |
+| `created_date` | TIMESTAMP | When the row was created |
 
 **Key Points**:
-- Indexed on `inchi_key`, `polarity`, and `database` for fast lookup during MS2 matching
-- Re-importing the same source file adds new rows (no deduplication); each row gets a fresh `ref_uid`
+- Compound structure fields (formula, InChI, SMILES, monoisotopic mass) are not stored per spectrum; join to `compounds` on `inchi_key` for them
+- No secondary indexes: a full scan answers the MS2-matching lookups (by `inchi_key`, `polarity`, `database`) as fast as an index, and indexes would slow bulk inserts and block `ALTER TABLE`
+- Re-importing the same source file adds new rows (no deduplication); each row gets a fresh `ref_uid`. The standards annotation deposit skips a spectrum only when the same library (`database`) already has one for its InChIKey and adduct
+- Adducts are stored in one spelling, charge carrier first: imports rewrite `[M-H2O+H]+` to `[M+H-H2O]+`, `[M-2H2O+H]+` to `[M+H-2H2O]+` and `[M-H2O-H]-` to `[M-H-H2O]-`, and remove spaces
+- MS2 hits store the spectrum's `ref_uid` (`ref_id` is not unique across legacy libraries) and show the compound's `compounds.label` as `ref_name`, falling back to the library `name` when the InChIKey is not in `compounds`
 - Can be overridden at runtime with a custom `.jsonl` file via `GENERAL.msms_refs_path` in the analysis config
 
 ---
 
 ## Project Database Schema
 
-Project databases share the `atlases`, `compound_mzrt`, and `atlas_compound_associations` tables with the main database schema, and add the following project-specific tables.
+Project databases share the `atlases` and `compound_mzrt` tables with the main database schema, and add the following project-specific tables.
 
 ### lcmsruns Table
 
@@ -270,11 +249,7 @@ Identical schema to the main database `atlases` table. Project atlases are typic
 
 ### compound_mzrt Table (Project)
 
-Identical schema to the main database `compound_mzrt` table. MZRT data is copied from the main database and may be modified (e.g., RT-aligned values, manually curated RT bounds). The `prev_mz_rt_uid` field links each derived entry back to its source.
-
-### atlas_compound_associations Table (Project)
-
-Same schema as the main database, but without foreign key constraints on `compound_uid` and `mz_rt_uid` (since project databases may contain derived entries not present in the main DB).
+Identical schema to the main database `compound_mzrt` table. MZRT data is copied from the main database and may be modified (e.g., RT-aligned values, manually curated RT bounds). The `prev_mz_rt_uid` field links each derived entry back to its source. Project databases have no `compounds` table: compound metadata is read from the main database by `compound_uid`.
 
 ### rt_alignment Table
 
@@ -395,7 +370,7 @@ Stores extracted MS2 fragmentation spectra.
 
 **Key Points**:
 - Multiple MS2 scans can exist per compound per run
-- `hits` stores the JSON-encoded MS2 library matching results (scores, matched fragments, reference spectra) for each scan
+- `hits` stores the JSON-encoded MS2 library matching results for each scan: score, matched fragments and aligned spectra, plus the reference's `database`, `ref_id`, `ref_uid` (the `msms_refs` row) and `ref_name` (the compound label)
 - `in_feature` indicates whether the scan falls within the atlas RT window
 
 ### manual_curation Table
@@ -534,7 +509,7 @@ Workflow objects are Python dataclasses defined in `workflow_objects.py` that pr
 |---------------|-------------------|--------------|
 | **Compound** | `compounds` | 1:1 — Direct mapping to compound metadata |
 | **CompoundMZRT** | `compound_mzrt` | 1:1 — Maps to RT/MZ reference data |
-| **Atlas** | `atlases`, `atlas_compound_associations`, `compound_mzrt` | Composite — Spans multiple tables to represent complete atlas |
+| **Atlas** | `atlases`, `compound_mzrt` | Composite — Atlas row plus its `compound_mzrt` rows |
 | **LCMSRun** | `lcmsruns` | 1:1 — Direct mapping to LCMS file metadata |
 | **RTAlign** | `rt_alignment`, `workflow_runs` | Orchestrator — Writes model to `rt_alignment`, registers stage in `workflow_runs` |
 | **AutoIdentification** | `ms1_data`, `ms2_data`, `manual_curation`, `workflow_runs` | Orchestrator — Coordinates extraction and storage across multiple tables |
@@ -542,7 +517,7 @@ Workflow objects are Python dataclasses defined in `workflow_objects.py` that pr
 | **AnalysisGUI** | `manual_curation`, `workflow_runs` | Interactive — Reads curation data, writes analyst decisions back to DB |
 | **AnalysisSummary** | `manual_curation`, `atlases`, `workflow_runs` | Summary — Reads all tables, writes curated atlas and summary outputs |
 | **add_compounds_from_files** | `compounds` | Workflow routine — Validates, enriches, and inserts compounds from CSV/TSV |
-| **NewAtlasesConfig** | `atlases`, `compound_mzrt`, `atlas_compound_associations` | Config — Orchestrates atlas creation |
+| **NewAtlasesConfig** | `atlases`, `compound_mzrt` | Config — Orchestrates atlas creation |
 | **NewMsmsRefsConfig** | `msms_refs` | Config — Orchestrates bulk insert of MS/MS reference spectra |
 
 ---
@@ -559,53 +534,36 @@ Workflow objects are Python dataclasses defined in `workflow_objects.py` that pr
 ┌──────────────────────┐
 │     compounds        │
 ├──────────────────────┤
-│ PK compound_uid      │◄─────┐
-│    label             │      │
-│    inchi_key         │      │
-│    inchi             │      │
-│    smiles            │      │
-│    formula           │      │
-│    classes           │      │
-│    pathways          │      │
-│    tags              │      │
-│    ...               │      │
-└──────────────────────┘      │
-         △                    │
-         │                    │
-         │ 1:N                │
-         │                    │
-┌────────┴─────────────┐      │
-│   compound_mzrt      │      │
-├──────────────────────┤      │
-│ PK mz_rt_uid         │◄──┐  │
-│ FK compound_uid      │   │  │
-│    label             │   │  │
-│    inchi_key         │   │  │
-│    adduct            │   │  │
-│    rt_peak/min/max   │   │  │
-│    mz / mz_tolerance │   │  │
-│    chromatography    │   │  │
-│    polarity          │   │  │
-│    prev_mz_rt_uid    │   │  │
-│    ...               │   │  │
-└──────────────────────┘   │  │
-         △                 │  │
-         │                 │  │
-         │ N:M via         │  │
-         │ associations    │  │
-         │                 │  │
-┌────────┴─────────────────┴──┴────────────┐
-│   atlas_compound_associations            │
-├──────────────────────────────────────────┤
-│ PK association_uid                       │
-│ FK atlas_uid                             │
-│    compound_uid                          │
-│    mz_rt_uid                             │
-│    association_order                     │
-└──────────────────────────────────────────┘
+│ PK compound_uid      │
+│    label             │
+│    inchi_key         │
+│    inchi             │
+│    smiles            │
+│    formula           │
+│    pubchem_cid       │
+│    ...               │
+└──────────────────────┘
          △
          │
-         │ N:M
+         │ 1:N
+         │
+┌────────┴─────────────┐
+│   compound_mzrt      │
+├──────────────────────┤
+│ PK mz_rt_uid         │
+│    atlas_uid         │
+│    association_order │
+│    compound_uid      │
+│    label             │
+│    adduct            │
+│    rt_peak/min/max   │
+│    mz / mz_tolerance │
+│    prev_mz_rt_uid    │
+│    ...               │
+└──────────────────────┘
+         △
+         │
+         │ 1:N
          │
 ┌────────┴─────────────┐
 │      atlases         │
@@ -623,12 +581,12 @@ Workflow objects are Python dataclasses defined in `workflow_objects.py` that pr
 └──────────────────────┘
 
 ┌──────────────────────────────────────────┐
-│   msms_refs           │
+│   msms_refs                              │
 ├──────────────────────────────────────────┤
 │ PK ref_uid                               │
 │    database / ref_id / name              │
-│    inchi_key  (indexed)                  │
-│    polarity   (indexed)                  │
+│    inchi_key                             │
+│    polarity                              │
 │    precursor_mz                          │
 │    mz[]  /  intensities[]               │
 │    ...                                   │
@@ -672,7 +630,7 @@ Workflow objects are Python dataclasses defined in `workflow_objects.py` that pr
 ┌────────────────────────────────────────────────────────────────────┐
 │  Atlas Tables (copied/derived from Main DB)                        │
 ├────────────────────────────────────────────────────────────────────┤
-│  atlases  ←→  atlas_compound_associations  ←→  compound_mzrt      │
+│  atlases  →  compound_mzrt (by atlas_uid, association_order)      │
 │  (RT_ALIGNED → AUTO_IDED → MANUALLY_CURATED via source_atlas_uid) │
 └────────────────────────────────────────────────────────────────────┘
                  │
@@ -717,9 +675,9 @@ Workflow objects are Python dataclasses defined in `workflow_objects.py` that pr
 ### Entity Relationships
 
 **Main Database:**
-- `compounds` → `compound_mzrt`: One-to-many (one compound can have multiple adducts/methods)
-- `atlases` ↔ `compounds`: Many-to-many via `atlas_compound_associations`
-- `atlases` ↔ `compound_mzrt`: Many-to-many via `atlas_compound_associations`
+- `compounds` → `compound_mzrt`: One-to-many (one compound can appear in many atlases and adducts)
+- `atlases` → `compound_mzrt`: One-to-many by `atlas_uid`, ordered by `association_order`
+- `atlases` ↔ `compounds`: Many-to-many through `compound_mzrt`
 - `msms_refs`: Independent table, matched to compounds by `inchi_key` at query time
 
 **Project Database:**
