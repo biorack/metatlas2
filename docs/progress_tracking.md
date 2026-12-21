@@ -86,7 +86,7 @@ Notes, Pending tasks, and Updated come last, outside any section.
 | Untargeted | `NEG: 1/3 · POS: 2/2` | For each polarity, how many of MZmine, FBMN, and EB are done, out of those that apply. `error` if any failed |
 | Targeted | `RTA0+TGA1 · curation · 2/4` | The runs being tracked, the first step not yet finished, and how many rows are finished |
 | Custom | Same as Targeted | Same as Targeted |
-| Standards | `SA1+RTA2 · deposit review · 4/6` | The annotation version (SA = annotation run, RTA = RT alignment run), the current stage, and how many of the six stages are finished |
+| Standards | `SA1+RTA2+DEP1 · deposit · 5/6` | The annotation version (SA = annotation run, RTA = RT alignment run, DEP = deposit), the current stage, and how many of the six stages are finished |
 
 The six standards stages are Setup, Annotation, Annotation Review, RT align, Deposit Review, and Deposit. Annotation Review counts as finished once it's set to `reviewed`.
 
@@ -112,7 +112,7 @@ Each section has a **Sent to User** column (`no`, `yes`, or `na`). It shows `na`
 - **Type** (`standard` or `custom`): which tab the row belongs on. Changing it moves the row to the other tab at the next sync.
 - **Rollup** (checkbox): whether the row counts toward the project's Status and Detail. The newest RTA/TGA of each analysis is ticked automatically. Tick a different row if an older run is the one that matters.
 
-**Standards.** Step columns Setup, Annotation, RT align, Deposit Review, and Deposit, plus the run's projects, annotation version, and Drive link. **Annotation Review** (`not-ready`, `ready-for-review`, `reviewed`, or `changes-requested`) starts as `not-ready` and changes to `ready-for-review` when an annotation run is finished; set it to `reviewed` or `changes-requested`, and use **Reviewer Notes** for comments.
+**Standards.** Step columns Setup, Annotation, RT align, Deposit Review, and Deposit, plus the run's projects, annotation version (for example `1-2-1`: annotation run 1, RT alignment run 2, and deposit 1), and Drive link. **Annotation Review** (`not-ready`, `ready-for-review`, `reviewed`, or `changes-requested`) starts as `not-ready` and changes to `ready-for-review` when an annotation run is finished; set it to `reviewed` or `changes-requested`, and use **Reviewer Notes** for comments.
 
 ## What you can edit
 
@@ -179,7 +179,7 @@ The NEG and POS rows are created when Step 1 discovers the project. After that, 
 | RT align | The reverse RT alignment cell |
 | Deposit Review | The deposit cell with `DRY_RUN = True` |
 | Deposit | The deposit cell with `DRY_RUN = False` |
-| Annotation version | `N-M`: annotation run N, alignment run M (just `N` before alignment) |
+| Annotation version | `N-M-K`: annotation run N, alignment run M, and deposit K, matching the output folders `annotation_run_N/rt_alignment_M/deposit_K`. Just `N-M` before a deposit preview, and `N` before alignment |
 
 ## Custom analyses
 
