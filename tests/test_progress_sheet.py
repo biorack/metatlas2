@@ -364,17 +364,17 @@ def test_standards_section_rolls_up_six_stages(h: Harness) -> None:
     # Reviewed, aligned and deposited without a preview: all six stages are finished.
     h.backend.set_cell("Standards", {"Run name": "std_run_1"}, "Annotation Review", "reviewed")
     h.emit("standards", "std_run_1", "rt_alignment", DONE, annotation_run_id=1, alignment_run_id=2)
-    h.emit("standards", "std_run_1", "deposit", DONE, annotation_run_id=1, alignment_run_id=2)
+    h.emit("standards", "std_run_1", "deposit", DONE, annotation_run_id=1, alignment_run_id=2, deposit_id=1)
     h.sync()
     proj = h.backend.find("Projects", Project=PROJECT)[0]
     assert (proj["Standards"], proj["Standards detail"], proj["Standards sent"]) == (
-        DONE, "SA1+RTA2 · complete · 6/6", "no")
+        DONE, "SA1+RTA2+DEP1 · complete · 6/6", "no")
     # A second run of the same project whose alignment failed.
     h.emit("standards", "std_run_2", "setup", DONE, project=PROJECT)
     h.emit("standards", "std_run_2", "rt_alignment", FAILED, annotation_run_id=3)
     h.sync()
     proj = h.backend.find("Projects", Project=PROJECT)[0]
-    assert (proj["Standards"], proj["Standards detail"]) == (FAILED, "SA1+RTA2, SA3 · failed: rt align · 1/6")
+    assert (proj["Standards"], proj["Standards detail"]) == (FAILED, "SA1+RTA2+DEP1, SA3 · failed: rt align · 1/6")
     assert h.backend.find("Projects", Project=OTHER)[0]["Standards"] == DONE
 
 
@@ -571,12 +571,30 @@ def test_standards_row_and_review_transition(h: Harness) -> None:
     assert row["Annotation Review"] == "changes-requested" and row["RT align"] == DONE
     assert row["Results link"] == '=HYPERLINK("https://drive/std","open")'
     assert row["Annotation version"] == "1-2"
+    # A deposit preview adds its number, and the deposit keeps it until it reports its own.
+    h.emit("standards", "std_run_1", "deposit_preview", DONE, annotation_run_id=1, alignment_run_id=2, deposit_id=4)
+    h.sync()
+    assert h.backend.records("Standards")[0]["Annotation version"] == "1-2-4"
+    h.emit("standards", "std_run_1", "deposit", IN_PROGRESS, annotation_run_id=1, alignment_run_id=2)
+    h.sync()
+    assert h.backend.records("Standards")[0]["Annotation version"] == "1-2-4"
+    # A newer alignment of the same annotation run has no deposit yet.
+    h.emit("standards", "std_run_1", "rt_alignment", DONE, annotation_run_id=1, alignment_run_id=3)
+    h.sync()
+    assert h.backend.records("Standards")[0]["Annotation version"] == "1-3"
     # A newer annotation run that has not been aligned yet.
     h.emit("standards", "std_run_1", "annotation", IN_PROGRESS, annotation_run_id=3)
     h.emit("standards", "std_run_1", "deposit_preview", DONE)
     h.sync()
     row = h.backend.records("Standards")[0]
     assert (row["Annotation version"], row["Deposit Review"]) == ("3", DONE)
+
+
+@pytest.mark.parametrize(("version", "label"), [
+    ("", ""), ("3", "SA3"), ("1-2", "SA1+RTA2"), ("1-2-4", "SA1+RTA2+DEP4"),
+])
+def test_standards_version_label(version: str, label: str) -> None:
+    assert sh.standards_version(version) == label
 
 
 def test_standards_row_without_project(h: Harness) -> None:

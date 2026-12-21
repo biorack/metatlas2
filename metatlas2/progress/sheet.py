@@ -380,11 +380,9 @@ def decided_status(current: str, rolled: str | None) -> str | None:
 
 
 def standards_version(version: Any) -> str:
-    """Annotation version ``N-M`` as ``SA<N>+RTA<M>`` (just ``SA<N>`` before any alignment)."""
+    """Annotation version ``N-M-K`` as ``SA<N>+RTA<M>+DEP<K>`` (shorter before alignment or deposit)."""
     parts = [p.strip() for p in norm(version).split("-") if p.strip()]
-    if not parts:
-        return ""
-    return f"SA{parts[0]}" + (f"+RTA{parts[1]}" if len(parts) > 1 else "")
+    return "+".join(f"{prefix}{p}" for prefix, p in zip(("SA", "RTA", "DEP"), parts))
 
 
 def _numbers(text: str) -> list[int]:
@@ -525,13 +523,22 @@ def targeted_desired(row: TargetedRow) -> Desired:
 
 
 def annotation_version(entry: dict[str, Any]) -> str:
-    """``N-M``: annotation run N and alignment run M of the run's latest step ("N" before any alignment)."""
-    rec = _latest(r for r in entry["steps"].values() if r.get("annotation_run_id") is not None)
-    ids = rec if rec is not None else entry["meta"]
-    annotation, alignment = ids.get("annotation_run_id"), ids.get("alignment_run_id")
-    if annotation is None:
+    """``N-M-K``: the output folders ``annotation_run_N/rt_alignment_M/deposit_K`` of the run's latest step.
+
+    N and M come from the latest step; K is the latest deposit (or preview) of
+    that N and M, so a deposit that has not reported its number yet keeps its
+    preview's. ``N-M`` before any deposit, ``N`` before any alignment.
+    """
+    steps = list(entry["steps"].values())
+    rec = _latest(r for r in steps if r.get("annotation_run_id") is not None)
+    if rec is None:
         return ""
-    return f"{annotation}-{alignment}" if alignment is not None else str(annotation)
+    ids = [rec["annotation_run_id"], rec.get("alignment_run_id")]
+    if ids[1] is not None:
+        deposit = _latest(r for r in steps if r.get("deposit_id") is not None
+                          and [r.get("annotation_run_id"), r.get("alignment_run_id")] == ids)
+        ids.append((deposit or {}).get("deposit_id"))
+    return "-".join(str(i) for i in ids if i is not None)
 
 
 def standards_desired(name: str, entry: dict[str, Any]) -> Desired:
@@ -1064,7 +1071,7 @@ class _Sync:
 
     @staticmethod
     def standards_rollup(table: Table, rows: list[list[Any]]) -> tuple[str | None, str]:
-        """Rollup status and a one-line summary ("SA1+RTA2 · deposit review · 4/6") of standards rows.
+        """Rollup status and a one-line summary ("SA1+RTA2+DEP1 · deposit · 5/6") of standards rows.
 
         The six stages are the Standards tab's :data:`STANDARDS_STAGES`;
         Annotation Review counts as done once it is ``reviewed``, and a deposit
