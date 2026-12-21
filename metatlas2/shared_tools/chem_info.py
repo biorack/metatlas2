@@ -24,21 +24,51 @@ logger = lcf.get_logger("chem_info")
 
 
 # ---------------------------------------------------------------------------
+# Adduct naming
+# ---------------------------------------------------------------------------
+
+# Adducts are written charge carrier first, then neutral losses
+# ("[M+H-H2O]+", as in NIST and the centralized atlas sheet). matchms and
+# older standards-annotation configs write some of them the other way round.
+_ADDUCT_ALIASES: Dict[str, str] = {
+    "[M-H2O+H]+": "[M+H-H2O]+",
+    "[M-2H2O+H]+": "[M+H-2H2O]+",
+    "[M-H2O-H]-": "[M-H-H2O]-",
+}
+
+
+def normalize_adduct(adduct: Any) -> Any:
+    """Return *adduct* in the canonical spelling used throughout metatlas2.
+
+    Whitespace is removed and reversed water-loss spellings are rewritten,
+    e.g. ``"[M-H2O+H]+"`` and ``"[M+H -H2O]+"`` both become ``"[M+H-H2O]+"``.
+    Non-string values (``None``, NaN) are returned unchanged.
+    """
+    if not isinstance(adduct, str):
+        return adduct
+    compact = "".join(adduct.split())
+    return _ADDUCT_ALIASES.get(compact, compact)
+
+
+# ---------------------------------------------------------------------------
 # Adduct loading (matchms)
 # ---------------------------------------------------------------------------
 
 @functools.lru_cache(maxsize=1)
 def _load_known_adducts_df():
-    """Return the matchms known-adducts DataFrame (cached).
+    """Return the matchms known-adducts DataFrame (cached), with canonical names.
 
     The DataFrame has columns: ``adduct``, ``ionmode``, ``mass_multiplier``,
-    ``correction_mass``, ``charge``.
+    ``correction_mass``, ``charge``. Adduct names are passed through
+    :func:`normalize_adduct`.
 
     Raises:
         ImportError: if matchms is not installed.
     """
     from matchms.filtering.filter_utils.load_known_adducts import load_known_adducts
-    return load_known_adducts()
+    df = load_known_adducts().copy()
+    df["adduct"] = df["adduct"].map(normalize_adduct)
+    return df
 
 
 def load_adducts_dict() -> Dict[str, Dict[str, Union[str, float]]]:
@@ -68,6 +98,7 @@ def load_selected_adducts(
         KeyError: if any adduct in *include_adducts* is not known to matchms.
     """
     all_adducts = load_adducts_dict()
+    include_adducts = [normalize_adduct(a) for a in include_adducts]
     missing = [a for a in include_adducts if a not in all_adducts]
     if missing:
         logger.warning(f"Unknown adducts (not in matchms): {missing}")
@@ -106,7 +137,7 @@ def valid_adduct(value: str) -> bool:
         ``True`` if the adduct is in the matchms known-adducts table.
     """
     try:
-        return value in _load_known_adducts_df()["adduct"].tolist()
+        return normalize_adduct(value) in _load_known_adducts_df()["adduct"].tolist()
     except Exception:
         return False
 
@@ -124,6 +155,7 @@ def is_positive_mode(adduct: str) -> bool:
         KeyError: if the adduct is not recognised by matchms.
     """
     df = _load_known_adducts_df()
+    adduct = normalize_adduct(adduct)
     if adduct not in df["adduct"].values:
         raise KeyError(f"Adduct '{adduct}' is not supported by matchms")
     return df.loc[df["adduct"] == adduct, "ionmode"].values[0] == "positive"
@@ -134,9 +166,9 @@ def is_positive_mode(adduct: str) -> bool:
 # ---------------------------------------------------------------------------
 
 DEFAULT_ADDUCTS: List[str] = [
-    "[M+H]+", "[M+Na]+", "[M-H2O+H]+", "[M+K]+", "[M+NH4]+",
+    "[M+H]+", "[M+Na]+", "[M+H-H2O]+", "[M+K]+", "[M+NH4]+",
     "[M]+", "[M+2H]2+",
-    "[M-H]-", "[M+Cl]-", "[M-H2O-H]-", "[M]-", "[M-2H]2-",
+    "[M-H]-", "[M+Cl]-", "[M-H-H2O]-", "[M]-", "[M-2H]2-",
 ]
 
 
@@ -157,7 +189,7 @@ def get_precursor_mz(exact_mass: float, adduct: str) -> float:
     """
     try:
         df = _load_known_adducts_df()
-        row = df[df["adduct"] == adduct]
+        row = df[df["adduct"] == normalize_adduct(adduct)]
         if row.empty:
             logger.warning(f"Unknown adduct '{adduct}'; returning NaN for precursor m/z")
             return float("nan")
@@ -184,7 +216,7 @@ def get_parent_mass(precursor_mz: float, adduct: str) -> float:
     """
     try:
         df = _load_known_adducts_df()
-        row = df[df["adduct"] == adduct]
+        row = df[df["adduct"] == normalize_adduct(adduct)]
         if row.empty:
             logger.warning(f"Unknown adduct '{adduct}'; returning NaN for parent mass")
             return float("nan")

@@ -26,6 +26,7 @@ import metatlas2.targeted.note_options as gno
 import metatlas2.shared_tools.file_and_project_format as fpf
 import metatlas2.targeted.parquet_interact as pqi
 from metatlas2.shared_tools.utils import should_disable_tqdm, as_list, get_provenance
+from metatlas2.shared_tools.chem_info import normalize_adduct
 logger = lcf.get_logger('workflow_objects')
 
 class AtlasStage(str, Enum):
@@ -514,8 +515,9 @@ class NewMsmsRefsConfig:
 
         [[59.01, 71.01, 87.01], [1000.0, 2000.0, 3000.0]]
 
-    Column mapping: ``id`` → ``ref_id``,
-    ``exact_mass`` → ``mono_isotopic_molecular_weight``.
+    Column mapping: ``id`` → ``ref_id``. ``formula``, ``exact_mass``,
+    ``inchi`` and ``smiles`` are not stored: refs link to the ``compounds``
+    table through ``inchi_key``.
 
     Missing / NULL values should be represented as an empty string or ``\\N``.
     """
@@ -593,7 +595,18 @@ class NewMsmsRefsConfig:
         return v
 
     def execute(self, *, skip_existing_inchi_adduct: bool = False) -> None:
-        """Read each source ``.tab`` file and bulk-insert spectra into the main DB."""
+        """Read each source ``.tab`` file and bulk-insert spectra into the main DB.
+
+        Adducts are stored in canonical spelling (see
+        :func:`~metatlas2.shared_tools.chem_info.normalize_adduct`) and blank
+        InChIKeys as NULL.
+
+        Args:
+            skip_existing_inchi_adduct: Skip a spectrum when its library
+                (``database``) already holds one for the same InChIKey and
+                adduct. Spectra in other libraries do not count, so an
+                in-house standard covered only by NIST or MoNA is still added.
+        """
 
         paths = pth.set_up_paths(config=self)
         main_db_path = paths.get("main_db_path")
@@ -630,7 +643,7 @@ class NewMsmsRefsConfig:
                 if input_keys:
                     with dbi.get_db_connection(main_db_path, read_only=True) as conn:
                         existing_pairs = set(conn.execute(
-                            "SELECT DISTINCT inchi_key, NULLIF(TRIM(adduct), '') FROM msms_refs "
+                            "SELECT DISTINCT database, inchi_key, NULLIF(TRIM(adduct), '') FROM msms_refs "
                             "WHERE inchi_key IN (SELECT unnest(?))",
                             [list(input_keys)],
                         ).fetchall())
@@ -654,9 +667,13 @@ class NewMsmsRefsConfig:
                     if energy_overrides is not None and row.get('id') not in energy_overrides:
                         raise ValueError(f"Missing measured collision energy for MS/MS reference in row {row_num}.")
                     if skip_existing_inchi_adduct:
-                        identity = (row.get('inchi_key', '').strip(), self._str_or_none(row.get('adduct', '')))
+                        identity = (
+                            self._str_or_none(row.get('database', '')),
+                            self._str_or_none(row.get('inchi_key', '')),
+                            normalize_adduct(self._str_or_none(row.get('adduct', ''))),
+                        )
                         if identity in existing_pairs:
-                            logger.warning("Skipping MS/MS reference with existing InChIKey and adduct: %s", identity)
+                            logger.warning("Skipping MS/MS reference already in its library (database, InChIKey, adduct): %s", identity)
                             n_skipped += 1
                             continue
                     if energy_overrides is None and row.get('collision_energy', '').startswith('ramp-'):
@@ -677,8 +694,8 @@ class NewMsmsRefsConfig:
                             n_skipped += 1
                             continue
 
-                        mz = np.array(mz_list, dtype=np.float32)
-                        intensities = np.array(int_list, dtype=np.float32)
+                        mz = np.array(mz_list, dtype=np.float64)
+                        intensities = np.array(int_list, dtype=np.float64)
 
                         # Apply the same precursor_mz + 2.5 truncation used at query time
                         precursor_mz = self._parse_float_or_none(row.get('precursor_mz', ''))
@@ -695,10 +712,10 @@ class NewMsmsRefsConfig:
                             'database': self._str_or_none(row.get('database', '')),
                             'ref_id': self._str_or_none(row.get('id', '')),
                             'name': self._str_or_none(row.get('name', '')),
-                            'inchi_key': row.get('inchi_key', '').strip(),
+                            'inchi_key': self._str_or_none(row.get('inchi_key', '')),
                             'precursor_mz': precursor_mz,
                             'polarity': self._str_or_none(row.get('polarity', '')),
-                            'adduct': self._str_or_none(row.get('adduct', '')),
+                            'adduct': normalize_adduct(self._str_or_none(row.get('adduct', ''))),
                             'fragmentation_method': self._str_or_none(row.get('fragmentation_method', '')),
                             'collision_energy': (
                                 energy_overrides[row['id']] if energy_overrides is not None
@@ -706,12 +723,6 @@ class NewMsmsRefsConfig:
                             ),
                             'instrument': self._str_or_none(row.get('instrument', '')),
                             'instrument_type': self._str_or_none(row.get('instrument_type', '')),
-                            'formula': self._str_or_none(row.get('formula', '')),
-                            'mono_isotopic_molecular_weight': self._parse_float_or_none(
-                                row.get('exact_mass', '')
-                            ),
-                            'inchi': self._str_or_none(row.get('inchi', '')),
-                            'smiles': self._str_or_none(row.get('smiles', '')),
                             'mz': mz.tolist(),
                             'intensities': intensities.tolist(),
                         })
@@ -756,9 +767,6 @@ class Compound:
     inchi: str = ""
     smiles: str = ""
     formula: str = ""
-    classes: str = ""
-    pathways: str = ""
-    tags: str = ""
     mono_isotopic_molecular_weight: float = 0.0
     iupac_name: str = ""
     pubchem_cid: str = ""
@@ -781,12 +789,9 @@ class Compound:
     hmdb_id: str = ""
     kegg_id: str = ""
     drugbank_id: str = ""
-    metabolights_id: str = ""
     metabolomics_workbench_id: str = ""
     wikipedia_url: str = ""
-    description: str = ""
     pubchem_retrieval_date: str = ""
-    pubchem_compound_url: str = ""
     modelseed_id: str = ""
     metacyc_id: str = ""
 
@@ -834,9 +839,6 @@ class Compound:
             inchi=_str('inchi'),
             smiles=_str('smiles'),
             formula=_str('formula'),
-            classes=_str('classes'),
-            pathways=_str('pathways'),
-            tags=_str('tags'),
             mono_isotopic_molecular_weight=_float('mono_isotopic_molecular_weight') or 0.0,
             iupac_name=_str('iupac_name'),
             pubchem_cid=_str('pubchem_cid'),
@@ -859,12 +861,9 @@ class Compound:
             hmdb_id=_str('hmdb_id'),
             kegg_id=_str('kegg_id'),
             drugbank_id=_str('drugbank_id'),
-            metabolights_id=_str('metabolights_id'),
             metabolomics_workbench_id=_str('metabolomics_workbench_id'),
             wikipedia_url=_str('wikipedia_url'),
-            description=_str('description'),
             pubchem_retrieval_date=_str('pubchem_retrieval_date'),
-            pubchem_compound_url=_str('pubchem_compound_url'),
             modelseed_id=_str('modelseed_id'),
             metacyc_id=_str('metacyc_id'),
         )
@@ -879,9 +878,6 @@ class Compound:
             'inchi': self.inchi,
             'smiles': self.smiles,
             'formula': self.formula,
-            'classes': self.classes,
-            'pathways': self.pathways,
-            'tags': self.tags,
             'mono_isotopic_molecular_weight': self.mono_isotopic_molecular_weight,
             'iupac_name': self.iupac_name,
             'pubchem_cid': self.pubchem_cid,
@@ -904,12 +900,9 @@ class Compound:
             'hmdb_id': self.hmdb_id,
             'kegg_id': self.kegg_id,
             'drugbank_id': self.drugbank_id,
-            'metabolights_id': self.metabolights_id,
             'metabolomics_workbench_id': self.metabolomics_workbench_id,
             'wikipedia_url': self.wikipedia_url,
-            'description': self.description,
             'pubchem_retrieval_date': self.pubchem_retrieval_date,
-            'pubchem_compound_url': self.pubchem_compound_url,
             'modelseed_id': self.modelseed_id,
             'metacyc_id': self.metacyc_id,
         }
@@ -923,7 +916,6 @@ class CompoundMZRT:
     label: str = ""
     inchi_key: str = ""
     adduct: str = ""
-    rt_space: str = ""
     rt_peak: float = 0.0
     rt_min: float = 0.0
     rt_max: float = 0.0
@@ -939,14 +931,17 @@ class CompoundMZRT:
     
     @classmethod
     def from_atlas_row(cls, row: pd.Series) -> 'CompoundMZRT':
+        # Custom compounds have a NULL InChIKey; keep the attribute a string.
+        inchi_key = row.get('inchi_key', '')
+        if inchi_key is None or (isinstance(inchi_key, float) and math.isnan(inchi_key)):
+            inchi_key = ''
         return cls(
             mz_rt_uid=row.get('mz_rt_uid', ''),
             compound_uid=row.get('compound_uid', ''),
             prev_mz_rt_uid=row.get('prev_mz_rt_uid', None),
             label=row.get('label', ''),
-            inchi_key=row.get('inchi_key', ''),
+            inchi_key=inchi_key,
             adduct=row.get('adduct', ''),
-            rt_space=row.get('rt_space', 'HF_Aug2019'),
             rt_peak=row.get('rt_peak', 0.0),
             rt_min=row.get('rt_min', 0.0),
             rt_max=row.get('rt_max', 0.0),
@@ -969,7 +964,6 @@ class CompoundMZRT:
             'label': self.label,
             'inchi_key': self.inchi_key,
             'adduct': self.adduct,
-            'rt_space': self.rt_space,
             'rt_peak': self.rt_peak,
             'rt_min': self.rt_min,
             'rt_max': self.rt_max,

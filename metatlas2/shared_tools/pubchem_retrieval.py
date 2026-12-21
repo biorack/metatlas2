@@ -26,7 +26,6 @@ _XREF_HEADING_MAP: dict[str, str] = {
     "HMDB ID":                    "hmdb_id",
     "KEGG ID":                    "kegg_id",
     "DrugBank ID":                "drugbank_id",
-    "MetaboLights ID":            "metabolights_id",
     "Metabolomics Workbench ID":  "metabolomics_workbench_id",
     "Wikipedia":                  "wikipedia_url",
 }
@@ -106,75 +105,6 @@ def _extract_pug_view_strings(data: dict, target_heading: str) -> list[str]:
     return results
 
 
-def fetch_pubchem_description(cid: str) -> str:
-    """Retrieve the compound description text from PubChem PUG view.
-
-    Requests the ``Description`` heading from the PUG view API and returns
-    the first non-empty description string found.  Prefers descriptions from
-    authoritative sources (MeSH, FDA, NCI) over Wikipedia by checking the
-    ``Reference`` field when available, but falls back to the first available
-    string if no preference can be determined.
-
-    Args:
-        cid: PubChem Compound ID.
-
-    Returns:
-        Description string, or ``""`` if none is available.
-    """
-    data = fetch_pubchem_pug_view(cid, "Description")
-    if not data:
-        return ""
-
-    # Collect all Information entries from the Description section with source info
-    record = data.get("Record", data)
-    descriptions: list[tuple[str, str]] = []  # (source_name, text)
-
-    def _collect_descriptions(node: dict | list) -> None:
-        if isinstance(node, list):
-            for item in node:
-                _collect_descriptions(item)
-            return
-        if not isinstance(node, dict):
-            return
-
-        if node.get("TOCHeading") == "Description":
-            for info in node.get("Information", []):
-                # Try to get source name from Reference
-                ref_number = info.get("ReferenceNumber")
-                source_name = ""
-                if ref_number is not None:
-                    # Source name is in the top-level References list
-                    for ref in record.get("Reference", []):
-                        if ref.get("ReferenceNumber") == ref_number:
-                            source_name = ref.get("SourceName", "")
-                            break
-
-                value = info.get("Value", {})
-                for swm in value.get("StringWithMarkup", []):
-                    text = swm.get("String", "").strip()
-                    if text:
-                        descriptions.append((source_name, text))
-            return
-
-        for section in node.get("Section", []):
-            _collect_descriptions(section)
-
-    for section in record.get("Section", []):
-        _collect_descriptions(section)
-
-    if not descriptions:
-        return ""
-
-    # Prefer authoritative sources over Wikipedia
-    preferred_sources = ("MeSH", "FDA", "NCI", "WHO", "KEGG", "ChEBI", "DrugBank")
-    for source, text in descriptions:
-        if any(pref.lower() in source.lower() for pref in preferred_sources):
-            return text
-
-    # Fall back to first available description
-    return descriptions[0][1]
-
-
 def fetch_pubchem_xrefs(cid: str) -> dict[str, str]:
     """Retrieve cross-reference identifiers from PubChem Section 2.3.
 
@@ -187,7 +117,7 @@ def fetch_pubchem_xrefs(cid: str) -> dict[str, str]:
 
     Returns:
         Dict with keys: ``cas_number``, ``chebi_id``, ``chembl_id``,
-        ``hmdb_id``, ``kegg_id``, ``drugbank_id``, ``metabolights_id``,
+        ``hmdb_id``, ``kegg_id``, ``drugbank_id``,
         ``metabolomics_workbench_id``, ``wikipedia_url``.
         All values default to ``""`` if not found.
     """
@@ -220,9 +150,8 @@ def fetch_pubchem_entry(inchi_key: str, timestamp: str) -> dict[str, Any]:
 
     Looks up the PubChem CID via the InChIKey namespace, fetches the full
     :class:`pubchempy.Compound` record for core properties and computed
-    descriptors, then makes two additional PUG view API calls to retrieve
-    the compound description and cross-reference identifiers (Section 2.3
-    "Other Identifiers").
+    descriptors, then makes one PUG view API call to retrieve cross-reference
+    identifiers (Section 2.3 "Other Identifiers").
 
     Args:
         inchi_key: Standard InChIKey string used to query PubChem.
@@ -267,10 +196,7 @@ def fetch_pubchem_entry(inchi_key: str, timestamp: str) -> dict[str, Any]:
             except (TypeError, ValueError):
                 return None
 
-        # ── Step 4: PUG view — description ───────────────────────────────────
-        description = fetch_pubchem_description(cid)
-
-        # ── Step 5: PUG view — cross-reference identifiers ───────────────────
+        # ── Step 4: PUG view — cross-reference identifiers ───────────────────
         xrefs = fetch_pubchem_xrefs(cid)
 
         # CAS from PUG view is authoritative; fall back to synonym regex
@@ -310,14 +236,10 @@ def fetch_pubchem_entry(inchi_key: str, timestamp: str) -> dict[str, Any]:
             "hmdb_id":                        xrefs.get("hmdb_id", ""),
             "kegg_id":                        xrefs.get("kegg_id", ""),
             "drugbank_id":                    xrefs.get("drugbank_id", ""),
-            "metabolights_id":                xrefs.get("metabolights_id", ""),
             "metabolomics_workbench_id":      xrefs.get("metabolomics_workbench_id", ""),
             "wikipedia_url":                  xrefs.get("wikipedia_url", ""),
-            # ── Description (PUG view) ────────────────────────────────────────
-            "description":                    description,
             # ── Retrieval metadata ────────────────────────────────────────────
             "pubchem_retrieval_date":         timestamp,
-            "pubchem_compound_url":           f"https://pubchem.ncbi.nlm.nih.gov/compound/{compound.cid}" if compound.cid else "",
         }
 
         return compound_data
@@ -431,7 +353,7 @@ def retrieve_pubchem_info(compounds: pd.DataFrame, pubchem_cache_path: str) -> p
 
     Compounds already present in the cache are returned immediately without
     making any API calls.  New compounds are fetched from PubChem (up to 3
-    API calls each) and added to the cache before returning.
+    API calls each: CID lookup, compound record, cross-references) and added to the cache before returning.
 
     Args:
         compounds:          DataFrame with an ``inchi_key`` column.
@@ -454,7 +376,7 @@ def retrieve_pubchem_info(compounds: pd.DataFrame, pubchem_cache_path: str) -> p
     if compounds_to_fetch:
         logger.info(f"Fetching PubChem data for {len(compounds_to_fetch)} compounds...")
         logger.info("This may take several minutes depending on the number of compounds.")
-        logger.info("Each compound requires up to 3 API calls (core data + description + xrefs).")
+        logger.info("Each compound requires up to 3 API calls (CID lookup + compound record + xrefs).")
         
         new_entries = 0
         updated_entries = 0

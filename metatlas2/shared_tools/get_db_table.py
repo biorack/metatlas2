@@ -14,7 +14,6 @@ logger = lcf.get_logger("get_db_table")
 # Tables that live in the main metatlas DuckDB.
 # Used in --help text; the live list is always fetched from the DB at runtime.
 _KNOWN_MAIN_DB_TABLES = [
-    "atlas_compound_associations",
     "atlases",
     "compound_mzrt",
     "compounds",

@@ -3,6 +3,7 @@ from __future__ import annotations
 import pandas as pd
 import numpy as np
 import duckdb
+import pyarrow as pa
 import uuid
 import grp
 import re
@@ -24,6 +25,7 @@ import metatlas2.shared_tools.lcmsruns_tools as lrt
 import metatlas2.shared_tools.load_tools as ldt
 import metatlas2.shared_tools.logging_config as lcf
 from metatlas2.shared_tools.utils import should_disable_tqdm, as_list, get_provenance, measured_rt_mz, ms1_run_metrics, top3_mean
+from metatlas2.shared_tools.chem_info import normalize_adduct
 logger = lcf.get_logger('database_interact')
 
 @contextmanager
@@ -122,7 +124,6 @@ def _generate_uid(entity_type: str, decorator: str | None = None) -> str:
         "curated_atlas":     ("atlas-mcr", True),
         "mz_rt":             ("mzrt", True),
         "compound":          ("cmp", False),
-        "association":       ("assoc", False),
         "rt_alignment":      ("rta", False),
         "config":            ("cfg", False),
         "ms1_data":          ("ms1", False),
@@ -182,7 +183,7 @@ def create_new_atlas_from_dataframe(
     compound_mzrts = {}
     for _, row in atlas_df.iterrows():
         inchi_key = row.get('inchi_key', '')
-        adduct = str(row.get('adduct', None))
+        adduct = normalize_adduct(str(row.get('adduct', None)))
         row_compound_uid = row.get('compound_uid', '')
         if (
             use_input_compound_uids
@@ -201,7 +202,6 @@ def create_new_atlas_from_dataframe(
         rt_max = row.get('rt_max', rt_peak + 0.5)
         mz = row.get('mz', None)
         mz_tolerance = row.get('mz_tolerance', 5.0)
-        rt_space = row.get('rt_space', 'HF_Aug2019')
         if rt_peak is None or mz is None or adduct is None:
             raise ValueError(f"Compound {inchi_key} missing essential data (rt_peak: {rt_peak}, mz: {mz}, adduct: {adduct}), cannot create reference. (mz_rt_uid is the unique identifier for all compounds.)")
         confidence = row.get('confidence', None)
@@ -214,7 +214,6 @@ def create_new_atlas_from_dataframe(
             label=label,
             inchi_key=inchi_key,
             adduct=adduct,
-            rt_space=rt_space,
             rt_peak=rt_peak,
             rt_min=rt_min,
             rt_max=rt_max,
@@ -317,7 +316,7 @@ def batch_save_custom_compounds(db_path: str, compounds: list["Compound"]) -> in
             compound.compound_uid,
             compound.label,
             compound.compound_name,
-            "",
+            None,  # NULL, not '': compounds.inchi_key is UNIQUE and NULLs never collide
             compound.inchi,
             compound.smiles,
             compound.formula,
@@ -340,7 +339,7 @@ def batch_save_custom_compounds(db_path: str, compounds: list["Compound"]) -> in
             """,
             records,
         )
-    logger.info("Inserted %d custom compounds with blank InChIKeys.", len(records))
+    logger.info("Inserted %d custom compounds without InChIKeys.", len(records))
     return len(records)
 
 
@@ -462,8 +461,7 @@ def get_atlas_compounds_table(database_path: str, atlas_uid: str, main_db_path: 
     opens a transaction for write connections).
 
     For a **main-DB** atlas (``main_db_path=None``): joins ``atlases``,
-    ``atlas_compound_associations``, ``compounds``, and ``compound_mzrt``
-    within a single connection.
+    ``compound_mzrt`` and ``compounds`` within a single connection.
 
     For a **project-DB** atlas (``main_db_path`` provided``): fetches the
     atlas/mzrt data from the project DB, then fetches compound metadata from
@@ -487,7 +485,7 @@ def get_atlas_compounds_table(database_path: str, atlas_uid: str, main_db_path: 
                         a.rt_alignment_number,
                         a.analysis_number,
                         a.created_by,
-                        a.created_date,
+                        CAST(a.created_date AS VARCHAR) AS created_date,
                         a.source,
                         c.compound_uid,
                         COALESCE(mzrt.label, c.label) AS label,
@@ -505,19 +503,15 @@ def get_atlas_compounds_table(database_path: str, atlas_uid: str, main_db_path: 
                         mzrt.rt_min,
                         mzrt.rt_max,
                         mzrt.mz_tolerance,
-                        mzrt.rt_space,
                         mzrt.mz_rt_uid,
                         mzrt.prev_mz_rt_uid,
                         mzrt.confidence,
-                        mzrt.identification_notes,
-                        mzrt.polarity AS mzrt_polarity,
-                        mzrt.chromatography AS mzrt_chromatography
+                        mzrt.identification_notes
                     FROM atlases a
-                    JOIN atlas_compound_associations aca ON a.atlas_uid = aca.atlas_uid
-                    JOIN compounds c ON aca.compound_uid = c.compound_uid
-                    LEFT JOIN compound_mzrt mzrt ON aca.mz_rt_uid = mzrt.mz_rt_uid
+                    JOIN compound_mzrt mzrt ON mzrt.atlas_uid = a.atlas_uid
+                    JOIN compounds c ON mzrt.compound_uid = c.compound_uid
                     WHERE a.atlas_uid = ?
-                    ORDER BY aca.association_order
+                    ORDER BY mzrt.association_order
                 """, [atlas_uid]).df()
 
         else:
@@ -537,9 +531,9 @@ def get_atlas_compounds_table(database_path: str, atlas_uid: str, main_db_path: 
                         a.rt_alignment_number,
                         a.analysis_number,
                         a.created_by,
-                        a.created_date,
+                        CAST(a.created_date AS VARCHAR) AS created_date,
                         a.source,
-                        aca.compound_uid,
+                        mzrt.compound_uid,
                         mzrt.label,
                         mzrt.adduct,
                         mzrt.mz,
@@ -547,18 +541,14 @@ def get_atlas_compounds_table(database_path: str, atlas_uid: str, main_db_path: 
                         mzrt.rt_min,
                         mzrt.rt_max,
                         mzrt.mz_tolerance,
-                        mzrt.rt_space,
                         mzrt.mz_rt_uid,
                         mzrt.prev_mz_rt_uid,
                         mzrt.confidence,
-                        mzrt.identification_notes,
-                        mzrt.polarity AS mzrt_polarity,
-                        mzrt.chromatography AS mzrt_chromatography
+                        mzrt.identification_notes
                     FROM atlases a
-                    JOIN atlas_compound_associations aca ON a.atlas_uid = aca.atlas_uid
-                    LEFT JOIN compound_mzrt mzrt ON aca.mz_rt_uid = mzrt.mz_rt_uid
+                    JOIN compound_mzrt mzrt ON mzrt.atlas_uid = a.atlas_uid
                     WHERE a.atlas_uid = ?
-                    ORDER BY aca.association_order
+                    ORDER BY mzrt.association_order
                 """, [atlas_uid]).df()
 
             if proj_df.empty:
@@ -1168,12 +1158,9 @@ def _prepare_compound_record_from_dict(compound_data: dict) -> tuple | None:
             _safe_str('hmdb_id'),
             _safe_str('kegg_id'),
             _safe_str('drugbank_id'),
-            _safe_str('metabolights_id'),
             _safe_str('metabolomics_workbench_id'),
             _safe_str('wikipedia_url'),
-            _safe_str('description'),
             _safe_str('pubchem_retrieval_date'),
-            _safe_str('pubchem_compound_url'),
             _safe_str('modelseed_id'),
             _safe_str('metacyc_id'),
         )
@@ -1383,14 +1370,14 @@ def batch_save_compounds(
                     pubchem_cid, cas_number, synonyms, created_by, created_date,
                     isomeric_smiles, molecular_weight, xlogp, tpsa, complexity, charge,
                     heavy_atom_count, hbd_count, hba_count, rotatable_bond_count, chebi_id,
-                    chembl_id, hmdb_id, kegg_id, drugbank_id, metabolights_id,
-                    metabolomics_workbench_id, wikipedia_url, description,
-                    pubchem_retrieval_date, pubchem_compound_url, modelseed_id, metacyc_id
+                    chembl_id, hmdb_id, kegg_id, drugbank_id,
+                    metabolomics_workbench_id, wikipedia_url,
+                    pubchem_retrieval_date, modelseed_id, metacyc_id
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?, ?, ?, ?,
-                    ?, ?, ?, ?, ?, ?
+                    ?, ?, ?
                 )
             """, compound_records)
 
@@ -1400,6 +1387,27 @@ def batch_save_compounds(
     logger.info(f"  Compounds skipped (already exist): {compounds_skipped_existing}")
 
     return compounds_created
+
+# compound_mzrt columns and types, shared by the DDL and save_atlas_to_database.
+_COMPOUND_MZRT_SCHEMA = (
+    ("mz_rt_uid", "TEXT PRIMARY KEY"),
+    ("atlas_uid", "TEXT"),
+    ("association_order", "INTEGER"),
+    ("compound_uid", "TEXT"),
+    ("prev_mz_rt_uid", "TEXT"),
+    ("label", "TEXT"),
+    ("adduct", "TEXT"),
+    ("rt_peak", "DOUBLE"),
+    ("rt_min", "DOUBLE"),
+    ("rt_max", "DOUBLE"),
+    ("mz", "DOUBLE"),
+    ("mz_tolerance", "DOUBLE"),
+    ("confidence", "TEXT"),
+    ("identification_notes", "TEXT"),
+)
+COMPOUND_MZRT_COLUMNS = tuple(name for name, _ in _COMPOUND_MZRT_SCHEMA)
+_COMPOUND_MZRT_DDL = ",\n            ".join(f"{name} {sql_type}" for name, sql_type in _COMPOUND_MZRT_SCHEMA)
+
 
 def _create_database_tables(conn, db_type: str = "main"):
     """
@@ -1430,45 +1438,19 @@ def _create_database_tables(conn, db_type: str = "main"):
             rt_alignment_number INTEGER,
             analysis_number    INTEGER,
             created_by         TEXT,
-            created_date       TEXT,
+            created_date       TIMESTAMP,
             source             TEXT
         )
     """)
 
-    conn.execute("""
+    # Each mz/rt row belongs to exactly one atlas (atlas_uid, ordered by
+    # association_order). InChIKey, chromatography, polarity, source and
+    # provenance are not repeated here: they come from compounds and atlases.
+    # No FOREIGN KEY to atlases: DuckDB cannot delete a parent row in the same
+    # transaction that deletes its referencing rows.
+    conn.execute(f"""
         CREATE TABLE IF NOT EXISTS compound_mzrt (
-            mz_rt_uid          TEXT PRIMARY KEY,
-            compound_uid       TEXT,
-            prev_mz_rt_uid     TEXT,
-            label              TEXT,
-            inchi_key          TEXT,
-            adduct             TEXT,
-            rt_space           TEXT,
-            rt_peak            REAL,
-            rt_min             REAL,
-            rt_max             REAL,
-            mz                 REAL,
-            mz_tolerance       REAL,
-            chromatography     TEXT,
-            polarity           TEXT,
-            confidence         TEXT,
-            source             TEXT,
-            identification_notes TEXT,
-            created_by         TEXT,
-            created_date       TEXT
-        )
-    """)
-
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS atlas_compound_associations (
-            association_uid  TEXT PRIMARY KEY,
-            atlas_uid        TEXT,
-            compound_uid     TEXT,
-            mz_rt_uid        TEXT,
-            association_order INTEGER,
-            created_by       TEXT,
-            created_date     TEXT,
-            FOREIGN KEY (atlas_uid) REFERENCES atlases (atlas_uid)
+            {_COMPOUND_MZRT_DDL}
         )
     """)
 
@@ -1479,22 +1461,22 @@ def _create_database_tables(conn, db_type: str = "main"):
                 compound_uid                   TEXT PRIMARY KEY,
                 label                          TEXT,
                 compound_name                  TEXT,
-                inchi_key                      TEXT,
+                inchi_key                      TEXT UNIQUE,  -- NULL for custom compounds
                 inchi                          TEXT,
                 smiles                         TEXT,
                 formula                        TEXT,
-                mono_isotopic_molecular_weight REAL,
+                mono_isotopic_molecular_weight DOUBLE,
                 iupac_name                     TEXT,
                 pubchem_cid                    TEXT,
                 cas_number                     TEXT,
                 synonyms                       TEXT,
                 created_by                     TEXT,
-                created_date                   TEXT,
+                created_date                   TIMESTAMP,
                 isomeric_smiles                TEXT,
-                molecular_weight               REAL,
-                xlogp                          REAL,
-                tpsa                           REAL,
-                complexity                     REAL,
+                molecular_weight               DOUBLE,
+                xlogp                          DOUBLE,
+                tpsa                           DOUBLE,
+                complexity                     DOUBLE,
                 charge                         INTEGER,
                 heavy_atom_count               INTEGER,
                 hbd_count                      INTEGER,
@@ -1505,12 +1487,9 @@ def _create_database_tables(conn, db_type: str = "main"):
                 hmdb_id                        TEXT,
                 kegg_id                        TEXT,
                 drugbank_id                    TEXT,
-                metabolights_id                TEXT,
                 metabolomics_workbench_id      TEXT,
                 wikipedia_url                  TEXT,
-                description                    TEXT,
                 pubchem_retrieval_date         TEXT,
-                pubchem_compound_url           TEXT,
                 modelseed_id                   TEXT,
                 metacyc_id                     TEXT
             )
@@ -1522,7 +1501,7 @@ def _create_database_tables(conn, db_type: str = "main"):
                 project_name     TEXT,
                 project_db_path  TEXT,
                 created_by       TEXT,
-                created_date     TEXT
+                created_date     TIMESTAMP
             )
         """)
 
@@ -1533,35 +1512,22 @@ def _create_database_tables(conn, db_type: str = "main"):
                 ref_id                         TEXT,
                 name                           TEXT,
                 inchi_key                      TEXT,
-                precursor_mz                   REAL,
+                precursor_mz                   DOUBLE,
                 polarity                       TEXT,
                 adduct                         TEXT,
                 fragmentation_method           TEXT,
-                collision_energy               REAL,
+                collision_energy               DOUBLE,
                 instrument                     TEXT,
                 instrument_type                TEXT,
-                formula                        TEXT,
-                mono_isotopic_molecular_weight REAL,
-                inchi                          TEXT,
-                smiles                         TEXT,
-                mz                             REAL[],
-                intensities                    REAL[],
+                mz                             DOUBLE[],
+                intensities                    DOUBLE[],
                 created_by                     TEXT,
-                created_date                   TEXT
+                created_date                   TIMESTAMP
             )
         """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_rfd_inchi_key
-                ON msms_refs (inchi_key)
-        """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_rfd_polarity
-                ON msms_refs (polarity)
-        """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_rfd_database
-                ON msms_refs (database)
-        """)
+        # No secondary indexes: a full scan of msms_refs is as fast as an ART
+        # index lookup for the IN-list queries MS2 matching runs, and indexes
+        # slow bulk inserts and block ALTER TABLE.
 
     # Project-database-only tables
     elif db_type == "project":
@@ -1726,6 +1692,20 @@ def _create_database_tables(conn, db_type: str = "main"):
             )
         """)
 
+# Compound structure fields (formula, InChI, SMILES, monoisotopic mass) are not
+# stored per spectrum: refs link to the compounds table through inchi_key.
+MSMS_REFS_COLUMNS = (
+    "ref_uid", "database", "ref_id", "name", "inchi_key",
+    "precursor_mz", "polarity", "adduct", "fragmentation_method",
+    "collision_energy", "instrument", "instrument_type",
+    "mz", "intensities", "created_by", "created_date",
+)
+_MSMS_REFS_INSERT_SQL = (
+    f"INSERT INTO msms_refs ({', '.join(MSMS_REFS_COLUMNS)}) "
+    f"VALUES ({', '.join('?' * len(MSMS_REFS_COLUMNS))})"
+)
+
+
 def batch_save_msms_refs(
     db_path: str,
     records: list[dict],
@@ -1763,38 +1743,26 @@ def batch_save_msms_refs(
                 rec.get("database"),
                 rec.get("ref_id"),
                 rec.get("name"),
-                rec.get("inchi_key"),
+                (rec.get("inchi_key") or "").strip() or None,
                 rec.get("precursor_mz"),
                 rec.get("polarity"),
-                rec.get("adduct"),
+                normalize_adduct(rec.get("adduct")),
                 rec.get("fragmentation_method"),
                 rec.get("collision_energy"),
                 rec.get("instrument"),
                 rec.get("instrument_type"),
-                rec.get("formula"),
-                rec.get("mono_isotopic_molecular_weight"),
-                rec.get("inchi"),
-                rec.get("smiles"),
                 rec.get("mz"),
                 rec.get("intensities"),
                 prov["analyst"],
                 prov["timestamp"],
             ))
             if len(batch) >= batch_size:
-                conn.executemany("""
-                    INSERT INTO msms_refs VALUES (
-                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-                    )
-                """, batch)
+                conn.executemany(_MSMS_REFS_INSERT_SQL, batch)
                 total_inserted += len(batch)
                 batch = []
 
         if batch:
-            conn.executemany("""
-                INSERT INTO msms_refs VALUES (
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-                )
-            """, batch)
+            conn.executemany(_MSMS_REFS_INSERT_SQL, batch)
             total_inserted += len(batch)
 
     #logger.info(f"Inserted {total_inserted} MSMS reference spectra into msms_refs.")
@@ -1850,24 +1818,13 @@ def query_msms_refs(
         params.extend(inchi_keys)
 
     where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    columns = list(MSMS_REFS_COLUMNS)
     query = f"""
-        SELECT ref_uid, database, ref_id, name, inchi_key,
-               precursor_mz, polarity, adduct, fragmentation_method,
-               collision_energy, instrument, instrument_type,
-               formula, mono_isotopic_molecular_weight, inchi, smiles,
-               mz, intensities, created_by, created_date
+        SELECT {', '.join(columns)}
         FROM msms_refs
         {where_clause}
         ORDER BY inchi_key, ref_uid
     """
-
-    columns = [
-        "ref_uid", "database", "ref_id", "name", "inchi_key",
-        "precursor_mz", "polarity", "adduct", "fragmentation_method",
-        "collision_energy", "instrument", "instrument_type",
-        "formula", "mono_isotopic_molecular_weight", "inchi", "smiles",
-        "mz", "intensities", "created_by", "created_date",
-    ]
 
     with get_db_connection(db_path, read_only=True) as conn:
         rows = conn.execute(query, params).fetchall()
@@ -2339,6 +2296,33 @@ def get_atlas_uid_from_stage(
     return atlas_info
 
 
+def _bulk_insert(
+    conn: duckdb.DuckDBPyConnection, table: str, columns: tuple[str, ...], rows: list[tuple],
+) -> None:
+    """Insert *rows* (tuples ordered like *columns*) into *table* in one statement.
+
+    The rows go through a pyarrow table, which keeps ``None`` as NULL and NaN as
+    NaN, as bound parameters do. A column that pyarrow cannot give one type
+    (mixed Python types, e.g. a NaN float among strings) falls back to
+    ``executemany``, where DuckDB casts each value as before.
+    """
+    if not rows:
+        return
+    column_list = ", ".join(columns)
+    try:
+        arrow_rows = pa.table({name: pa.array(col) for name, col in zip(columns, zip(*rows))})
+    except (pa.ArrowException, OverflowError):
+        conn.executemany(
+            f"INSERT INTO {table} ({column_list}) VALUES ({', '.join('?' * len(columns))})", rows,
+        )
+        return
+    conn.register("_bulk_insert_rows", arrow_rows)
+    try:
+        conn.execute(f"INSERT INTO {table} ({column_list}) SELECT {column_list} FROM _bulk_insert_rows")
+    finally:
+        conn.unregister("_bulk_insert_rows")
+
+
 def save_atlas_to_database(
     atlas_obj: "Atlas",
     db_path: str,
@@ -2382,8 +2366,8 @@ def save_atlas_to_database(
                         WHERE compound_uid IN ({placeholders})
                           AND NOT EXISTS (
                               SELECT 1
-                              FROM atlas_compound_associations aca
-                              WHERE aca.compound_uid = compounds.compound_uid
+                              FROM compound_mzrt mzrt
+                              WHERE mzrt.compound_uid = compounds.compound_uid
                           )
                     """,
                     compound_uids,
@@ -2412,12 +2396,24 @@ def save_atlas_to_database(
 
         if atlas_already_exists:
             logger.info(
-                f"Atlas {atlas_obj.atlas_uid} already exists in project DB — "
-                "skipping atlas/compound_mzrt/association inserts."
+                f"Atlas {atlas_obj.atlas_uid} already exists in the database — "
+                "skipping atlas/compound_mzrt inserts."
             )
-            mzrts_created = 0
-            mzrts_reused = len(atlas_obj.compound_mzrts)
+            n_mzrts = 0
         else:
+            # Each mz/rt row belongs to exactly one atlas, so an atlas can't take
+            # over rows that are already stored (under another atlas).
+            compound_mzrts = list(atlas_obj.compound_mzrts.values())
+            taken = conn.execute(
+                "SELECT mz_rt_uid, atlas_uid FROM compound_mzrt WHERE mz_rt_uid IN (SELECT unnest(?))",
+                [[cm.mz_rt_uid for cm in compound_mzrts]],
+            ).fetchall()
+            if taken:
+                raise ValueError(
+                    f"Atlas {atlas_obj.atlas_uid}: {len(taken)} mz/rt row(s) already belong to "
+                    f"another atlas (e.g. {taken[0][0]} in {taken[0][1]}); clone them with new "
+                    "mz_rt_uids instead."
+                )
             from metatlas2.shared_tools.workflow_objects import AtlasCategory
             cat_val = atlas_obj.atlas_category.value if isinstance(atlas_obj.atlas_category, AtlasCategory) else str(atlas_obj.atlas_category)
             from metatlas2.shared_tools.workflow_objects import AtlasStage
@@ -2441,66 +2437,31 @@ def save_atlas_to_database(
                 atlas_obj.source,
             ))
 
-            association_order = 0
-            mzrts_created = 0
-            mzrts_reused = 0
-
-            for compound_mzrt in atlas_obj.compound_mzrts.values():
-                mz_rt_uid = compound_mzrt.mz_rt_uid
-
-                existing = conn.execute(
-                    "SELECT mz_rt_uid FROM compound_mzrt WHERE mz_rt_uid = ?",
-                    [mz_rt_uid]
-                ).fetchone()
-
-                if not existing:
-                    conn.execute("""
-                        INSERT INTO compound_mzrt VALUES (
-                            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-                        )
-                    """, (
-                        mz_rt_uid,
-                        compound_mzrt.compound_uid,
-                        getattr(compound_mzrt, 'prev_mz_rt_uid', None),
-                        compound_mzrt.label,
-                        compound_mzrt.inchi_key,
-                        compound_mzrt.adduct,
-                        compound_mzrt.rt_space,
-                        compound_mzrt.rt_peak,
-                        compound_mzrt.rt_min,
-                        compound_mzrt.rt_max,
-                        compound_mzrt.mz,
-                        compound_mzrt.mz_tolerance,
-                        compound_mzrt.chromatography,
-                        compound_mzrt.polarity,
-                        compound_mzrt.confidence,
-                        compound_mzrt.source,
-                        compound_mzrt.identification_notes,
-                        prov["analyst"],
-                        prov["timestamp"],
-                    ))
-                    mzrts_created += 1
-                else:
-                    mzrts_reused += 1
-
-                assoc_uid = _generate_uid("association")
-                conn.execute("""
-                    INSERT INTO atlas_compound_associations VALUES (?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    assoc_uid,
+            # One bulk insert (row-by-row statements took ~13 s for a
+            # 4,200-compound atlas).
+            mzrt_rows = [
+                (
+                    cm.mz_rt_uid,
                     atlas_obj.atlas_uid,
-                    compound_mzrt.compound_uid,
-                    mz_rt_uid,
-                    association_order,
-                    prov["analyst"],
-                    prov["timestamp"],
-                ))
-                association_order += 1
+                    order,
+                    cm.compound_uid,
+                    getattr(cm, 'prev_mz_rt_uid', None),
+                    cm.label,
+                    normalize_adduct(cm.adduct),
+                    cm.rt_peak,
+                    cm.rt_min,
+                    cm.rt_max,
+                    cm.mz,
+                    cm.mz_tolerance,
+                    cm.confidence,
+                    cm.identification_notes,
+                )
+                for order, cm in enumerate(compound_mzrts)
+            ]
+            _bulk_insert(conn, "compound_mzrt", COMPOUND_MZRT_COLUMNS, mzrt_rows)
+            n_mzrts = len(mzrt_rows)
 
-    logger.info(f"Saved atlas {atlas_obj.atlas_uid}")
-    logger.info(f"  compound_mzrt rows created: {mzrts_created}, reused: {mzrts_reused}")
-    if not atlas_already_exists:
-        logger.info(f"  atlas_compound_associations created: {association_order}")
+    logger.info(f"Saved atlas {atlas_obj.atlas_uid} ({n_mzrts} compound_mzrt rows created)")
 
 def _verify_compounds_exist_in_db(compound_uids: list, conn: duckdb.DuckDBPyConnection) -> bool:
     """
@@ -2549,6 +2510,16 @@ def get_compound_uids_by_inchi_keys(
             return {}
         return {row[0]: row[1] for row in rows}
 
+# Compound fields computed from stored columns rather than stored themselves.
+_DERIVED_COMPOUND_COLUMNS = {
+    "pubchem_compound_url": (
+        "CASE WHEN COALESCE(pubchem_cid, '') <> '' "
+        "THEN 'https://pubchem.ncbi.nlm.nih.gov/compound/' || pubchem_cid "
+        "ELSE '' END AS pubchem_compound_url"
+    ),
+}
+
+
 def get_compound_metadata(
     db_path: str,
     inchi_keys: list[str],
@@ -2592,12 +2563,19 @@ def get_compound_metadata(
             }
 
             if columns is None:
-                select_cols = "*"
+                select_cols = ", ".join(["*", *_DERIVED_COMPOUND_COLUMNS.values()])
             else:
                 # Always include inchi_key; filter to columns that actually exist
                 requested = list(dict.fromkeys(["inchi_key"] + list(columns)))
-                valid = [c for c in requested if c in available]
-                missing = [c for c in requested if c not in available]
+                valid = [
+                    c if c in available else _DERIVED_COMPOUND_COLUMNS[c]
+                    for c in requested
+                    if c in available or c in _DERIVED_COMPOUND_COLUMNS
+                ]
+                missing = [
+                    c for c in requested
+                    if c not in available and c not in _DERIVED_COMPOUND_COLUMNS
+                ]
                 if missing:
                     logger.warning(
                         "get_compound_metadata: requested columns not in compounds table "
