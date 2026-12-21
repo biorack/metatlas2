@@ -1318,10 +1318,12 @@ class TestAddAtlases:
 
         assert len(atlas_rows) == 3
         assert len({row[0] for row in atlas_rows}) == 3
+        # Keyless custom compounds store NULL: compounds.inchi_key is UNIQUE,
+        # so '' would collide across custom compounds.
         assert [row[1] for row in atlas_rows] == [
             "GFFGJBXGBJISGV-UHFFFAOYSA-N",
-            "",
-            "",
+            None,
+            None,
         ]
         assert [row[2] for row in atlas_rows] == [
             "Known compound",
