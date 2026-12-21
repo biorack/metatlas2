@@ -17,7 +17,7 @@ from typing import Any
 import metatlas2.progress.config as pcfg
 from metatlas2.progress.events import DONE, ensure_shared_dir, read_event, record
 from metatlas2.progress.sheet import DryRunBackend, GspreadBackend, local_time, setup_spreadsheet, sync_sheet
-from metatlas2.progress.state import ProgressState
+from metatlas2.progress.state import ProgressState, split_projects
 
 
 def _progress_dir() -> Path:
@@ -69,6 +69,8 @@ def all_units(state: ProgressState) -> set[tuple[str, str]]:
     touched |= {("analysis", k) for k in state.data["targeted_analyses"]}
     touched |= {("project", p) for p in state.data["untargeted"]}
     touched |= {("project", r["project"]) for r in state.data["targeted_runs"].values()}
+    touched |= {("project", p) for e in state.data["standards"].values()
+                for p in split_projects(e["meta"].get("project"))}
     return touched
 
 
