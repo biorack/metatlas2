@@ -9,6 +9,9 @@ from pathlib import Path
 #: overrides it (e.g. to trial against a copy).
 SPREADSHEET_ID = "1cREKk1Z53ovr1Xa0tkmv_ecnT0vgTJ9HAlo1GQc30bE"
 
+#: A Jira ticket number typed in the sheet links to this URL followed by the number.
+JIRA_ISSUE_URL = "https://issues.jgi.doe.gov/browse/USA-"
+
 #: Project-name owners (field 2) that get a row on the Projects tab.
 PROJECTS_TAB_OWNERS = ("JGI", "EB", "EGSB")
 

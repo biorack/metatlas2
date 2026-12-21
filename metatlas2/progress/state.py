@@ -12,8 +12,10 @@ Units and their steps:
   per analysis (polarity, atlas) ``auto_id``, ``curation``, ``summary``,
   ``upload``. ``reclassify`` events move an analysis (or a whole run) between
   the Targeted and Custom tabs.
-* **standards** (one per standards run): ``setup``, ``annotation``,
-  ``rt_alignment``, ``deposit_preview``, ``deposit``.
+* **standards** (one per standards run): ``setup`` (its scope names the
+  input CSV's ``project_name`` values as ``project``), ``annotation``,
+  ``rt_alignment``, ``deposit_preview``, ``deposit``. Step records keep the
+  ``annotation_run_id`` and ``alignment_run_id`` they worked on.
 
 Only units with an *origin* event (untargeted ``discovered``, targeted and
 standards ``setup``) produce sheet rows, so jobs that started before
@@ -312,9 +314,13 @@ class ProgressState:
         if step == ORIGIN_STEP["standards"]:
             entry["origin"] = True
             entry["meta"].setdefault("analyst", rec["user"])
+        if event["scope"].get("project"):
+            entry["meta"]["project"] = str(event["scope"]["project"])
         for field_name in ("annotation_run_id", "alignment_run_id", "deposit_id"):
             value = event["scope"].get(field_name)
             if value is not None:
+                if field_name != "deposit_id":  # the run combination this step worked on
+                    rec[field_name] = int(value)
                 previous = entry["meta"].get(field_name)
                 if previous is None or int(value) >= int(previous):
                     entry["meta"][field_name] = int(value)

@@ -6,9 +6,9 @@ The targeted, untargeted and standards-annotation workflows record their own che
 
 - Nothing to do in the notebooks or on the command line: the workflows record progress on their own (NERSC only).
 - Only jobs started after go-live are tracked. There is no backfill.
-- The sheet has one row per project (Projects, Untargeted), per RTA/TGA analysis (Targeted, Custom), or per standards run (Standards).
+- The sheet has one row per project (Projects), per project and polarity (Untargeted), per RTA/TGA analysis (Targeted, Custom), or per standards run (Standards).
 - People can edit their own columns freely. The sync never overwrites them (see [Who owns which column](#who-owns-which-column)).
-- Jira is still updated by hand. Type the ticket number once in the Projects tab's **Jira** column; the other tabs look it up from there.
+- Jira is still updated by hand. Type the ticket number (for example `374`) once in the Projects tab's **Jira** column. The sync turns it into a link to `USA-374`, and the other tabs show the same link.
 
 ---
 
@@ -33,10 +33,10 @@ Hover over a step cell to see its note: status, time, user and details (error me
 | Tab | One row per | Step columns |
 |---|---|---|
 | **Projects** | Project (one chromatography run) of owners JGI, EB and EGSB | Untargeted, Targeted and Custom Analysis rollups |
-| **Untargeted** | Project | MZmine NEG/POS, FBMN NEG/POS, EB NEG/POS, GNPS2 download, Upload |
+| **Untargeted** | Project × polarity | MZmine, FBMN, EB, GNPS2 download, Upload |
 | **Targeted** | Project × RTA × TGA × polarity × atlas | Setup, RT align, Auto-ID, Curation, Summary, Upload |
 | **Custom** | Same as Targeted, for [custom analyses](#custom-analyses) | Same as Targeted |
-| **Standards** | Standards run (`standards_run_name`) | Setup, Annotation, RT align, Deposit preview, Deposit |
+| **Standards** | Standards run (`standards_run_name`) | Setup, Annotation, RT align, Deposit Review, Deposit |
 
 New rows are added at the top. Every RTA/TGA gets its own rows. Delete old rows if you don't need them: a deleted row comes back only if that analysis has new activity.
 
@@ -49,28 +49,33 @@ New rows are added at the top. Every RTA/TGA gets its own rows. Delete old rows 
 
 | Projects column | Rolls up |
 |---|---|
-| Untargeted | All step columns of the project's Untargeted row (Everything Bagel included) |
-| Targeted / Targeted detail | Targeted rows with **Rollup** ticked. The detail reads like `RTA0/TGA1 · curation · 2/4 done` |
+| Untargeted | All step columns of the project's Untargeted rows, both polarities (Everything Bagel included) |
+| Untargeted detail | Per polarity, how many of MZmine, FBMN and EB are `done`, out of those that apply: `NEG: 1/3 · POS: 2/2`. A step that is `na` (for example, EB submission off) is left out of the count. A polarity shows `error` if any of the three failed, and `na` if none applies |
+| Targeted / Targeted detail | Targeted rows with **Rollup** ticked. The detail reads like `RTA0+TGA1 · curation · 2/4`: the ticked runs, the first step not finished on all rows, and how many rows are finished |
 | Custom Analysis / Custom detail | Custom rows with **Rollup** ticked. `na` when the project has no custom rows |
 
-**Reviewed** turns from `not-ready` to `ready-for-review` once Untargeted and Targeted are `done` and Custom Analysis is `done` or `na`. Then set it to `reviewed` or `changes-requested` yourself.
+**Targ/Untarg Review** turns from `not-ready` to `ready-for-review` once Untargeted and Targeted are both `done`: every step of both polarities and of every ticked atlas, Google Drive uploads included. Custom Analysis is not waited for. Then set it to `reviewed` or `changes-requested` yourself.
 
 ### Who owns which column
 
 | Owner | Columns | What the sync does |
 |---|---|---|
-| **M** (machine) | Step columns, rollups, links, Release note, Analyst, Updated, Project details | Rewrites them. Edits are overwritten at the next sync of that row |
-| **H** (human) | Projects: Jira, PI, Results sent, Notes, Pending tasks. Standards: Jira, Notes | Never touches them |
+| **M** (machine) | Step columns, rollups and details, links, Release note, Analyst, Updated, Standards Project and Annotation version | Rewrites them. Edits are overwritten at the next sync of that row (Projects rollups: at every sync) |
+| **H** (human) | Projects: Notes, Pending tasks. Standards: Reviewer Notes, Other Notes | Never touches them |
 | **H\*** (human, with one automatic change) | See below | Writes them only at the moment listed |
 
 | H\* column | Automatic change |
 |---|---|
-| Untargeted **in_user_folder** (`yes` / `no` / `na`) | Starts as `na`; becomes `no` when Upload turns `done`. Set `yes` after moving the zip to the user's folder |
-| Projects **Reviewed** | `not-ready` → `ready-for-review` (above) |
-| Standards **Review** | `not-ready` → `ready-for-review` when an annotation run is frozen |
+| Projects **Owner**, **Acquired**, **Proposal**, **PI**, **Chrom** | Filled in from the project name when the row is created (PI is the third field, after the owner) |
+| Projects **Priority** (`high` / `medium` / `low` / `na`) | Starts as `na`. Set it from the Jira ticket |
+| Projects **Jira** | A ticket number you type (`374` or `USA-374`) becomes a link to the issue at the next sync. Anything else is left as typed |
+| Projects **Targ/Untarg Review** | `not-ready` → `ready-for-review` (above) |
+| Projects **Results sent to user** (`yes` / `no` / `na`) | Starts as `no` |
+| Untargeted **in_user_folder** (`yes` / `no` / `na`) | Starts as `na`; becomes `no` when Upload turns `done`. Set `yes` on both polarity rows after moving the zip to the user's folder |
+| Standards **Annotation Review** | `not-ready` → `ready-for-review` when an annotation run is frozen |
 | Targeted/Custom **Type** (`standard` / `custom`) | Set when the row is created. Changing it moves the row (see [Custom analyses](#custom-analyses)) |
 | Targeted/Custom **Rollup** (checkbox) | Ticked on the newest RTA/TGA of each analysis (see [Which rows count](#which-rows-count-toward-the-rollup)) |
-| Untargeted/Targeted/Custom **Jira** | A formula that looks the ticket up from the Projects tab. You can type over it |
+| Untargeted/Targeted/Custom/Standards **Jira** | A formula that looks the row's Project up in the Projects tab and shows its ticket as a link. You can type over it |
 
 You can reorder columns, hide them or add your own: the sync finds columns by their header text. Do not rename the headers.
 
@@ -91,15 +96,15 @@ You can reorder columns, hide them or add your own: the sync finds columns by th
 
 ### Untargeted (`metatlas2.sh untargeted run`)
 
-The **Untargeted** row is created when Step 1 discovers the project. After that, every LIMS status change becomes an event:
+The two **Untargeted** rows (NEG and POS) are created when Step 1 discovers the project. After that, every LIMS status change becomes an event:
 
 | Column | `in-progress` | `done` / `failed` / `na` |
 |---|---|---|
-| MZmine NEG/POS | MZmine queued (LIMS `04 running`) | LIMS `07 complete` (feature counts in the note), `09 error`, `12 not relevant` |
-| FBMN NEG/POS | FBMN submitted | LIMS `07 complete`, `09 error`, `12 not relevant` |
-| EB NEG/POS | Everything Bagel submitted | GNPS2 DONE or FAILED, polled by Step 5 (`EB_Status`). `na` if EB submission is off |
+| MZmine | MZmine queued (LIMS `04 running`) | LIMS `07 complete` (feature counts in the note), `09 error`, `12 not relevant` |
+| FBMN | FBMN submitted (**FBMN link**: the GNPS2 task) | LIMS `07 complete`, `09 error`, `12 not relevant` |
+| EB | Everything Bagel submitted (**EB link**) | GNPS2 DONE or FAILED, polled by Step 5 (`EB_Status`). `na` if EB submission is off |
 | GNPS2 download | — | Network and library results downloaded, or the download failed |
-| Upload | — | Zip on Google Drive (**Results link**). `na` when the project has too few features or upload is off |
+| Upload | — | Zip on Google Drive (**Gdrive link**). `na` when the project has too few features or upload is off. One zip holds both polarities, so both rows show it |
 
 A polarity that is `12 not relevant` for MZmine is also `na` for FBMN, EB and GNPS2 download.
 
@@ -107,12 +112,14 @@ A polarity that is `12 not relevant` for MZmine is also `na` for FBMN, EB and GN
 
 | Column | Recorded by |
 |---|---|
+| Project | The `project_name` values of the input CSV (comma-separated if there are several), recorded at setup. Jira is looked up with it |
 | Setup | `metatlas2.sh standards-annotation`. The note lists extraction groups that failed; `failed` if no group produced data |
 | Annotation | `in-progress` when the GUI opens a draft run; `done` when the summary freezes it (with the Drive link) |
-| Review (H\*) | Set to `ready-for-review` when Annotation turns done |
+| Annotation Review (H\*) | Set to `ready-for-review` when Annotation turns done |
 | RT align | The reverse RT alignment cell |
-| Deposit preview | The deposit cell with `DRY_RUN = True` |
+| Deposit Review | The deposit cell with `DRY_RUN = True` (a deposit preview) |
 | Deposit | The deposit cell with `DRY_RUN = False`. The note lists the compounds, atlas and MS/MS stage outcomes |
+| Annotation version | `N-M`: annotation run N and alignment run M of the latest step. Just `N` until that annotation run is aligned |
 
 ---
 

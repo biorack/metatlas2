@@ -57,7 +57,8 @@ def run_standards_annotation(config_path: str, default_tag: bool = True) -> None
 
     # Recorded only once the new output folder exists, so rerunning an existing
     # standards_run_name (FileExistsError above) never marks that run as failed.
-    with progress.step("standards", config["project"]["standards_run_name"], "setup") as setup_step, \
+    with progress.step("standards", config["project"]["standards_run_name"], "setup",
+                       project=_input_projects(config["project"]["standards_input_file"])) as setup_step, \
             lcf.temporary_logging(
                 log_level=logging.INFO,
                 log_file=log_file,
@@ -96,6 +97,18 @@ def run_standards_annotation(config_path: str, default_tag: bool = True) -> None
         logger.info("Standards annotation setup complete.")
         logger.info(f"Notebook generated at: {nb_path}")
         logger.info("Open the notebook in JupyterHub to launch the annotation GUI.")
+
+def _input_projects(input_file: str) -> str | None:
+    """The input CSV's ``project_name`` values (comma-separated, in order), for the progress tracker."""
+    try:
+        import pandas as pd
+
+        names = pd.read_csv(input_file, usecols=["project_name"], dtype=str, keep_default_na=False)["project_name"]
+    except Exception:  # missing column or unreadable file: the extraction reports it
+        return None
+    unique = dict.fromkeys(n.strip() for n in names if n.strip())
+    return ", ".join(unique) or None
+
 
 def _setup_outcome(data) -> tuple[str, str]:
     """Progress detail and status of an extraction: failed if no group produced data."""
