@@ -40,7 +40,7 @@ from metatlas2.shared_tools.atlas_sheet import (
     GOOGLE_SERVICE_ACCOUNT_FILE,
     open_centralized_atlas_worksheet,
 )
-from metatlas2.shared_tools.chem_info import inchi_or_smiles_to_molecule
+from metatlas2.shared_tools.chem_info import inchi_or_smiles_to_molecule, normalize_adduct
 from metatlas2.shared_tools.file_and_project_format import (
     atlas_chromatography,
     atlas_polarity,
@@ -284,7 +284,7 @@ def build_deposit_entries(source: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFr
             "sa_peak_uid": row["peak_uid"],
             "label": label, "compound_name": _text(row["compound_name"]),
             "inchi_key": _text(row["inchi_key"]), "smiles": smiles, "inchi": inchi, "formula": formula,
-            "adduct": _text(row["adduct"]),
+            "adduct": normalize_adduct(_text(row["adduct"])),
             "mz": _number(row["mz_theoretical"], "theoretical m/z", row_number),
             "rt_peak": _number(row["rt_peak_aligned"], "aligned RT peak", row_number),
             "rt_min": _number(row["rt_min_aligned"], "aligned RT min", row_number),
@@ -321,7 +321,7 @@ def build_deposit_entries(source: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFr
                 "sa_peak_uid": row["peak_uid"], "sa_ce_label": ce, "sa_measured_collision_energy": energy,
                 "database": "metatlas", "id": uuid.uuid4().hex, "name": label,
                 "spectrum": json.dumps(spectrum), "decimal": 4, "precursor_mz": precursor,
-                "polarity": polarity, "adduct": _text(row["adduct"]), "fragmentation_method": "HCD",
+                "polarity": polarity, "adduct": normalize_adduct(_text(row["adduct"])), "fragmentation_method": "HCD",
                 "collision_energy": scan["ramp"], "instrument": scan["instrument"],
                 "instrument_type": "Orbitrap", "formula": formula, "exact_mass": exact_mass,
                 "inchi_key": _text(row["inchi_key"]), "inchi": inchi, "smiles": smiles,
@@ -786,12 +786,16 @@ def _import_msms(
     if msms.empty:
         return [], []
     ids = msms["id"].tolist()
-    pairs = list(zip(msms["inchi_key"].fillna(""), msms["adduct"].fillna("")))
-    existing_pairs: set[tuple[str, str]] = set()
+    # A spectrum counts as existing only in the same library: an in-house
+    # standard whose InChIKey+adduct is only covered by NIST/MoNA is added.
+    identities = list(zip(
+        msms["database"].fillna(""), msms["inchi_key"].fillna(""),
+        msms["adduct"].fillna("").map(normalize_adduct),
+    ))
     with duckdb.connect(str(main_db_path), read_only=True) as conn:
-        existing_pairs = {
-            (key or "", adduct or "") for key, adduct in conn.execute(
-                "SELECT DISTINCT inchi_key, COALESCE(TRIM(adduct), '') FROM msms_refs"
+        existing = {
+            (database or "", key or "", adduct or "") for database, key, adduct in conn.execute(
+                "SELECT DISTINCT database, inchi_key, COALESCE(TRIM(adduct), '') FROM msms_refs"
             ).fetchall()
         }
     energies = {
@@ -808,16 +812,16 @@ def _import_msms(
             f"SELECT ref_id, ref_uid FROM msms_refs WHERE ref_id IN ({placeholders})", ids,
         ).fetchall())
     outcomes, ref_uids = [], []
-    for ref_id, pair in zip(ids, pairs):
+    for ref_id, identity in zip(ids, identities):
         ref_uids.append(inserted.get(ref_id))
         if ref_id in inserted:
             outcomes.append("inserted")
-        elif not force_add and pair in existing_pairs:
+        elif not force_add and identity in existing:
             outcomes.append("skipped_existing")
         else:
             outcomes.append("filtered")
     logger.info(
-        "MS/MS references: %s inserted, %s skipped (existing InChIKey+adduct), %s filtered by the importer",
+        "MS/MS references: %s inserted, %s skipped (existing library+InChIKey+adduct), %s filtered by the importer",
         outcomes.count("inserted"), outcomes.count("skipped_existing"), outcomes.count("filtered"),
     )
     return outcomes, ref_uids

@@ -533,8 +533,10 @@ to choose a different stored preview from the latest one). The cell:
    the centralized atlas Google Sheet (then sorts the whole sheet by ascending
    RT peak), and imports the final MS/MS file, recording for each row
    whether it was appended or skipped as a duplicate, and whether each
-   spectrum was inserted (with its main-database `ref_uid`), skipped as an
-   existing InChIKey/adduct pair, or filtered by the importer. See below for
+   spectrum was inserted (with its main-database `ref_uid`), skipped because
+   the same library already has a spectrum for its InChIKey and adduct, or
+   filtered by the importer. Spectra for the same InChIKey and adduct in other
+   libraries (NIST, MoNA) do not count. See below for
    variables that can be used when writing final entries.
 
 `SKIP_ATLAS_UPLOAD = True` or `SKIP_MSMS_REFS_DEPOSIT = True` skips a stage;
@@ -547,8 +549,8 @@ The atlas deposit checks that the `complete_atlas` worksheet header matches
 the expected schema. Rows with duplicate `(label, inchi_key, adduct, chromatography, polarity)`
 identities are warned about and skipped, including duplicates in the input, or
 set `FORCE_ADD = True` and rerun the parameters cell to append them anyway.
-`FORCE_ADD = True` also imports MS/MS spectra whose InChIKey/adduct pair already
-exists in the main database. Chromatography and polarity are compared in the
+`FORCE_ADD = True` also imports MS/MS spectra whose InChIKey and adduct already
+have a spectrum in the same library. Chromatography and polarity are compared in the
 controlled vocabulary, so an existing `HILICZ` sheet row matches a new `HILIC`
 row. The entire
 data portion is then sorted by `rt_peak`. Append and sort are separate requests. If

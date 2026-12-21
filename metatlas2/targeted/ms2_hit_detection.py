@@ -226,7 +226,11 @@ def _process_compound_batch(job):
                 'mz_rt_uid': uid,
                 'database': ref.metadata.get('database', 'unknown'),
                 'ref_id': ref.metadata.get('id', ''),
-                'ref_name': ref.metadata.get('name') or ref.metadata.get('label') or ref.metadata.get('compound_name') or 'Unknown',
+                # msms_refs.ref_uid: ref_id alone is not unique across legacy libraries
+                'ref_uid': ref.metadata.get('ref_uid', ''),
+                # The compound's label from the main DB; the library's own name
+                # (matchms stores it as compound_name) only when the compound is unknown.
+                'ref_name': ref.metadata.get('label') or ref.metadata.get('compound_name') or ref.metadata.get('name') or 'Unknown',
                 'score': float(scores[q_idx, r_idx]),
                 'num_matches': int(matches[q_idx, r_idx]),
                 'mz_theoretical': float(ref_precursor_mzs[r_idx]),
@@ -450,6 +454,28 @@ def _add_precursor_to_ref(
         metadata=dict(ref.metadata),
     )
 
+def _label_refs_from_compounds(refs_by_inchi_key: dict[str, list[Spectrum]], main_db_path: str | None) -> None:
+    """Set each reference spectrum's ``label`` to its compound's label in the main DB.
+
+    Hits then show the curated compound label rather than the library's
+    ``name``, which can describe a different compound after an InChIKey fix.
+    Spectra whose InChIKey is not in ``compounds`` keep only the library name.
+    """
+    if not refs_by_inchi_key or not main_db_path:
+        return
+    import metatlas2.shared_tools.database_interact as dbi
+
+    labels_df = dbi.get_compound_metadata(main_db_path, list(refs_by_inchi_key), columns=["label"])
+    if labels_df.empty:
+        return
+    labels = dict(zip(labels_df["inchi_key"], labels_df["label"]))
+    for inchi_key, spectra in refs_by_inchi_key.items():
+        label = labels.get(inchi_key)
+        if isinstance(label, str) and label.strip():
+            for spectrum in spectra:
+                spectrum.set("label", label)
+
+
 def find_ms2_hits(auto_id_obj):
     """Run the full MS2 hit-detection pipeline and attach results to ``auto_id_obj``.
 
@@ -511,6 +537,7 @@ def find_ms2_hits(auto_id_obj):
             polarity=polarity,
             inchi_keys=unique_ms2_inchi_keys,
         )
+    _label_refs_from_compounds(refs_by_inchi_key, main_db_path)
     ms2_inchi_keys_without_refs = set(unique_ms2_inchi_keys) - set(refs_by_inchi_key.keys())
     if ms2_inchi_keys_without_refs:
         logger.warning(f"No reference spectra found for {len(ms2_inchi_keys_without_refs)} inchi_keys: {', '.join(list(ms2_inchi_keys_without_refs))}")

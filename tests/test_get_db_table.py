@@ -44,10 +44,6 @@ def _sample_msms_records(n: int = 3) -> list[dict]:
             "collision_energy": None,
             "instrument": None,
             "instrument_type": None,
-            "formula": "C4H8O5",
-            "mono_isotopic_molecular_weight": 136.037,
-            "inchi": None,
-            "smiles": None,
             "mz": [100.0 + i, 200.0 + i],
             "intensities": [1000.0, 500.0],
         })

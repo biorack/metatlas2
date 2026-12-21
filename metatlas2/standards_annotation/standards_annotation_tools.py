@@ -20,6 +20,7 @@ from metatlas2.shared_tools.chem_info import (
     calc_exact_mass_from_smiles_or_inchi,
     get_precursor_mz,
     load_adducts_dict,
+    normalize_adduct,
     resolve_inchi_and_inchi_key,
     smiles_to_inchi,
 )
@@ -204,7 +205,7 @@ def build_standards_lcmsrun_table(
     """
     project = config["project"]
     include_polarities = project.get("include_polarities", ["POS", "NEG"])
-    include_adducts = project.get("include_adducts", DEFAULT_ADDUCTS)
+    include_adducts = [normalize_adduct(a) for a in project.get("include_adducts", DEFAULT_ADDUCTS)]
 
     # Read input table
     input_df = pd.read_csv(

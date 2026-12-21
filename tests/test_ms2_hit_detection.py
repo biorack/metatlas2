@@ -479,6 +479,23 @@ class TestProcessCompoundBatch:
              min_frags=0, ppm=20.0, limit=10):
         return ("uid-001", "f.h5", scans, refs, frag_tol, min_score, min_frags, ppm, limit, "GFFGJBXGBJISGV-UHFFFAOYSA-N")
 
+    def test_hit_carries_ref_uid_and_compound_label(self):
+        ref = self._ref()
+        ref.set("ref_uid", "msms-ref-abc")
+        ref.set("label", "Adenine (curated label)")
+        scan = _scan_dict(self._ADENINE_MZ, self._ADENINE_INT)
+        _, _, results, _ = _process_compound_batch(self._job([scan], [ref]))
+        hit = results[0][0]
+        assert hit["ref_uid"] == "msms-ref-abc"
+        assert hit["ref_name"] == "Adenine (curated label)"
+
+    def test_hit_falls_back_to_library_name_without_label(self):
+        scan = _scan_dict(self._ADENINE_MZ, self._ADENINE_INT)
+        _, _, results, _ = _process_compound_batch(self._job([scan], [self._ref()]))
+        hit = results[0][0]
+        assert hit["ref_name"] == "adenine"
+        assert hit["ref_uid"] == ""
+
     def test_returns_uid_filename_results_tuple(self):
         scan = _scan_dict(self._ADENINE_MZ, self._ADENINE_INT)
         uid, fname, results, _ = _process_compound_batch(self._job([scan], [self._ref()]))
@@ -838,3 +855,21 @@ class TestKeepTopNScansPerCompoundFile:
         df = pd.DataFrame([_scan("a", "f1", 1.0, 0.1), _scan("a", "f1", 1.1, 0.9), _scan("a", "f1", 1.2, 0.5)])
         out = _keep_top_n_scans_per_compound_file(df, 2)
         assert out["scan_rt"].tolist() == [1.1, 1.2]
+
+
+def test_label_refs_from_compounds_uses_main_db_label(tmp_path):
+    """Hits show the main DB compound label; unknown InChIKeys keep the library name."""
+    import metatlas2.shared_tools.database_interact as dbi
+    from metatlas2.targeted.ms2_hit_detection import _label_refs_from_compounds
+
+    db_path = str(tmp_path / "main.duckdb")
+    dbi.create_metatlas_database(db_path)
+    with dbi.get_db_connection(db_path) as conn:
+        conn.execute("INSERT INTO compounds (compound_uid, label, inchi_key) VALUES ('c1', '3''-CMP', 'KEY1')")
+    known = _ref_spectrum(100.0, [50.0], [1.0], inchi_key="KEY1", name="Cytidine 5'-monophosphate")
+    unknown = _ref_spectrum(100.0, [50.0], [1.0], inchi_key="KEY2", name="library name")
+
+    _label_refs_from_compounds({"KEY1": [known], "KEY2": [unknown]}, db_path)
+
+    assert known.get("label") == "3'-CMP"
+    assert unknown.get("label") is None

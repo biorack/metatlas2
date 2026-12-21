@@ -55,8 +55,6 @@ def load_msms_refs_file(
     """
     Load an msms refs file (.jsonl format) and return a dict mapping
     inchi_key -> list of matchms Spectrum objects.
-    Results are cached to a .pkl file and reloaded on subsequent calls
-    if the source file has not been modified.
 
     Args:
         file_path: Path to the msms_refs.jsonl file
@@ -154,6 +152,7 @@ def load_msms_refs_file(
                     'precursor_mz': float(precursor_mz) if precursor_mz is not None else 0.0,
                     'database': str(rec.get('database', '')),
                     'id': str(rec.get('id', '')),
+                    'ref_uid': str(rec.get('ref_uid') or ''),
                     'name': str(rec.get('name', '')),
                     'inchi_key': inchi_key,
                 }
@@ -312,6 +311,7 @@ def load_msms_refs_from_db(
                         'precursor_mz': float(precursor_mz) if precursor_mz is not None else 0.0,
                         'database': str(database or ''),
                         'id': str(ref_id or ''),
+                        'ref_uid': str(ref_uid or ''),
                         'name': str(name or ''),
                         'inchi_key': str(inchi_key or ''),
                     }

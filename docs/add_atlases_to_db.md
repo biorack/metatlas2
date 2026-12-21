@@ -188,7 +188,7 @@ MSMS_REFS:
     database_filter: metatlas   # optional: import only rows whose `database` column matches
 ```
 
-Each file is read by column name: `database`, `id`, `name`, `spectrum`, `precursor_mz`, `polarity`, `adduct`, `fragmentation_method`, `collision_energy`, `instrument`, `instrument_type`, `formula`, `exact_mass`, `inchi_key`, `inchi`, `smiles` (`id` is stored as `ref_id`, `exact_mass` as `mono_isotopic_molecular_weight`; empty or `\N` means missing). `spectrum` is a list-of-lists literal, `[[mz, ...], [intensity, ...]]`. Fragments at or above `precursor_mz + 2.5` are dropped, and rows with an empty or unparsable spectrum are skipped. A missing source file is logged and skipped. The log is written to `$METATLAS_DATA_DIR/logs/add_msms_refs_to_db.log`.
+Each file is read by column name: `database`, `id`, `name`, `spectrum`, `precursor_mz`, `polarity`, `adduct`, `fragmentation_method`, `collision_energy`, `instrument`, `instrument_type`, `formula`, `exact_mass`, `inchi_key`, `inchi`, `smiles` (`id` is stored as `ref_id`; `formula`, `exact_mass`, `inchi` and `smiles` are not stored, since refs link to `compounds` by `inchi_key`; empty or `\N` means missing). `spectrum` is a list-of-lists literal, `[[mz, ...], [intensity, ...]]`. Fragments at or above `precursor_mz + 2.5` are dropped, and rows with an empty or unparsable spectrum are skipped. A missing source file is logged and skipped. The log is written to `$METATLAS_DATA_DIR/logs/add_msms_refs_to_db.log`.
 
 ### Looking up atlases and database tables
 
