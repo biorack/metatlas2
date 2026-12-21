@@ -29,6 +29,10 @@ from metatlas2.shared_tools.workflow_objects import NewMsmsRefsConfig
 # Helpers
 # ---------------------------------------------------------------------------
 
+# Compound structure fields live in the compounds table, not on each spectrum.
+_STRUCTURE_FIELDS = {"formula", "inchi", "smiles", "mono_isotopic_molecular_weight"}
+
+
 def _make_db(tmp_path: Path) -> str:
     """Create a fresh main-DB schema in a temp file and return its path."""
     db_path = str(tmp_path / "test_main.duckdb")
@@ -57,10 +61,6 @@ def _sample_records(
             "collision_energy": None,
             "instrument": None,
             "instrument_type": None,
-            "formula": "C4H8O5",
-            "mono_isotopic_molecular_weight": 136.037,
-            "inchi": None,
-            "smiles": None,
             "mz": [59.01, 71.01, 87.01, 117.02, 135.03],
             "intensities": [1000.0, 2000.0, 3000.0, 4000.0, 5000.0],
         })
@@ -125,6 +125,17 @@ def _write_tab(path: Path, records: list[dict]) -> None:
 # ---------------------------------------------------------------------------
 
 class TestBatchSaveMsmsRefs:
+
+    def test_schema_has_no_structure_columns(self, tmp_path):
+        """Refs link to compounds by inchi_key; structure fields are not stored."""
+        db_path = _make_db(tmp_path)
+        with dbi.get_db_connection(db_path, read_only=True) as conn:
+            cols = [r[0] for r in conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'msms_refs' ORDER BY ordinal_position"
+            ).fetchall()]
+        assert tuple(cols) == dbi.MSMS_REFS_COLUMNS
+        assert not _STRUCTURE_FIELDS & set(cols)
 
     def test_basic_insert(self, tmp_path):
         """Three records are inserted and the row count matches."""
@@ -235,6 +246,9 @@ class TestLoadMsmsRefsFromDb:
         assert isinstance(spec, Spectrum)
         assert spec.metadata.get("database") == "metatlas"
         assert spec.metadata.get("inchi_key") == "JPIJQSOTBSSVTP-STHAYSLISA-N"
+        with dbi.get_db_connection(db_path, read_only=True) as conn:
+            (ref_uid,) = conn.execute("SELECT ref_uid FROM msms_refs").fetchone()
+        assert spec.metadata.get("ref_uid") == ref_uid  # carried into hits for traceability
 
     def test_mz_intensities_as_float32_arrays(self, tmp_path):
         """mz and intensities on returned Spectrum objects are float32 numpy arrays."""
@@ -388,6 +402,25 @@ class TestNewMsmsRefsConfig:
             ).fetchone()[0]
         assert count == 3
 
+    def test_execute_ignores_tab_structure_columns(self, tmp_path, monkeypatch):
+        """A .tab file's formula/exact_mass/inchi/smiles columns load without being stored."""
+        db_path = _make_db(tmp_path)
+        tab_path = tmp_path / "refs.tab"
+        _write_tab(tab_path, [{**_tab_record(), "inchi": "InChI=1S/x", "smiles": "CCO"}])
+        config_path = self._write_config(tmp_path, str(tab_path))
+
+        import metatlas2.shared_tools.paths as pth
+        monkeypatch.setattr(
+            pth, "set_up_paths",
+            lambda config, **kw: {"main_db_path": db_path},
+        )
+
+        NewMsmsRefsConfig.from_yaml(config_path).execute()
+
+        (rec,) = dbi.query_msms_refs(db_path)
+        assert rec["inchi_key"] == "JPIJQSOTBSSVTP-STHAYSLISA-N"
+        assert not _STRUCTURE_FIELDS & set(rec)
+
     @pytest.mark.parametrize("existing_adduct", [None, ""])
     def test_execute_skips_all_existing_pairs_with_blank_adduct(self, tmp_path, monkeypatch, existing_adduct):
         db_path = _make_db(tmp_path)
@@ -411,10 +444,57 @@ class TestNewMsmsRefsConfig:
         with dbi.get_db_connection(db_path, read_only=True) as conn:
             assert conn.execute("SELECT ref_id FROM msms_refs").fetchall() == [("ref_0000",)]
         assert len(warnings) == 2
-        assert all("existing InChIKey and adduct" in message for message in warnings)
+        assert all("already in its library" in message for message in warnings)
 
-    def test_execute_ref_id_and_mass_mapping(self, tmp_path, monkeypatch):
-        """execute() maps 'id' → ref_id and 'exact_mass' → mono_isotopic_molecular_weight."""
+    def test_execute_skip_is_per_library_and_spelling_insensitive(self, tmp_path, monkeypatch):
+        """Another library's spectrum does not block an import; a reversed adduct spelling does."""
+        db_path = _make_db(tmp_path)
+        key = "JPIJQSOTBSSVTP-STHAYSLISA-N"
+        existing = _sample_records(2, inchi_key=key)
+        existing[0].update(database="nist", adduct="[M+H]+")
+        existing[1].update(database="metatlas", adduct="[M+H-H2O]+")
+        dbi.batch_save_msms_refs(db_path, existing)
+        tab_path = tmp_path / "refs.tab"
+        _write_tab(tab_path, [
+            {**_tab_record(ref_id="only_in_nist"), "adduct": "[M+H]+"},
+            {**_tab_record(ref_id="reversed"), "adduct": "[M-H2O+H]+"},
+        ])
+        monkeypatch.setattr(
+            "metatlas2.shared_tools.paths.set_up_paths",
+            lambda config, **kw: {"main_db_path": db_path},
+        )
+
+        NewMsmsRefsConfig(entries=[{"path": str(tab_path)}]).execute(skip_existing_inchi_adduct=True)
+
+        with dbi.get_db_connection(db_path, read_only=True) as conn:
+            added = conn.execute("SELECT ref_id FROM msms_refs WHERE ref_id NOT LIKE 'ref_%'").fetchall()
+        assert added == [("only_in_nist",)]
+
+    def test_execute_stores_canonical_adduct_and_null_blank_inchi_key(self, tmp_path, monkeypatch):
+        db_path = _make_db(tmp_path)
+        tab_path = tmp_path / "refs.tab"
+        _write_tab(tab_path, [
+            {**_tab_record(ref_id="a"), "adduct": "[M-H2O+H]+"},
+            {**_tab_record(ref_id="b", inchi_key=""), "adduct": "[M+H -H2O]+"},
+            {**_tab_record(ref_id="c"), "adduct": "[M-H2O-H]-"},
+        ])
+        monkeypatch.setattr(
+            "metatlas2.shared_tools.paths.set_up_paths",
+            lambda config, **kw: {"main_db_path": db_path},
+        )
+
+        NewMsmsRefsConfig(entries=[{"path": str(tab_path)}]).execute()
+
+        with dbi.get_db_connection(db_path, read_only=True) as conn:
+            rows = conn.execute("SELECT ref_id, adduct, inchi_key FROM msms_refs ORDER BY ref_id").fetchall()
+        assert rows == [
+            ("a", "[M+H-H2O]+", "JPIJQSOTBSSVTP-STHAYSLISA-N"),
+            ("b", "[M+H-H2O]+", None),
+            ("c", "[M-H-H2O]-", "JPIJQSOTBSSVTP-STHAYSLISA-N"),
+        ]
+
+    def test_execute_ref_id_mapping(self, tmp_path, monkeypatch):
+        """execute() maps the .tab 'id' column to ref_id."""
         db_path = _make_db(tmp_path)
 
         tab_path = tmp_path / "refs.tab"
@@ -432,10 +512,9 @@ class TestNewMsmsRefsConfig:
 
         with dbi.get_db_connection(db_path, read_only=True) as conn:
             row = conn.execute(
-                "SELECT ref_id, mono_isotopic_molecular_weight FROM msms_refs LIMIT 1"
+                "SELECT ref_id FROM msms_refs LIMIT 1"
             ).fetchone()
         assert row[0] == "my_ref_id"
-        assert row[1] == pytest.approx(136.037, rel=1e-4)
 
     def test_execute_mz_intensities_round_trip(self, tmp_path, monkeypatch):
         """execute() correctly parses mz and intensities from the spectrum column."""

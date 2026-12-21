@@ -1735,16 +1735,22 @@ def test_deposit_reports_empty_spectrum(monkeypatch):
 
 @pytest.mark.parametrize("force_add", [False, True])
 def test_deposit_msms_import_records_existing_pairs(tmp_path, monkeypatch, force_add):
+    """Only a spectrum in the same library (with the same InChIKey and adduct) blocks an import."""
     import metatlas2.shared_tools.database_interact as dbi
 
     # The importer resolves the main database from METATLAS_DATA_DIR; never use the real one.
     monkeypatch.setenv("METATLAS_DATA_DIR", str(tmp_path))
     main_db = tmp_path / "databases" / "main_db" / "metatlas.duckdb"
     dbi.create_metatlas_database(str(main_db))
-    dbi.batch_save_msms_refs(str(main_db), [{
-        "database": "another_source", "inchi_key": "existing", "adduct": "[M+H]+",
-        "ref_id": "previous", "mz": [50.0], "intensities": [300.0],
-    }])
+    dbi.batch_save_msms_refs(str(main_db), [
+        {"database": database, "inchi_key": "existing", "adduct": adduct,
+         "ref_id": ref_id, "mz": [50.0], "intensities": [300.0]}
+        for database, adduct, ref_id in [
+            ("metatlas", "[M+H]+", "previous"),
+            ("nist", "[M+Na]+", "nist_prev"),           # another library: does not block
+            ("metatlas", "[M+H-H2O]+", "previous_h2o"),
+        ]
+    ])
     msms = pd.DataFrame([
         {"database": "metatlas", "id": f"run_{i}", "name": "one", "inchi_key": key, "adduct": adduct,
          "spectrum": spectrum, "precursor_mz": 100, "polarity": "positive", "exact_mass": 46,
@@ -1754,6 +1760,7 @@ def test_deposit_msms_import_records_existing_pairs(tmp_path, monkeypatch, force
             ("existing", "[M+Na]+", "[[50, 105], [300, 400]]"),
             ("new", "[M+H]+", "[[50, 105], [300, 400]]"),
             ("new", "[M+H]+", "[[105], [400]]"),
+            ("existing", "[M-H2O+H]+", "[[50, 105], [300, 400]]"),  # same adduct, reversed spelling
         ])
     ], columns=deposit.MSMS_COLUMNS + ["sa_measured_collision_energy"]).fillna("")
     path = tmp_path / "refs.tab"
@@ -1761,16 +1768,23 @@ def test_deposit_msms_import_records_existing_pairs(tmp_path, monkeypatch, force
 
     outcomes, ref_uids = deposit._import_msms(msms, path, str(main_db), force_add, NewMsmsRefsConfig)
 
-    assert outcomes == ["inserted" if force_add else "skipped_existing", "inserted", "inserted", "filtered"]
-    assert [uid is not None for uid in ref_uids] == [force_add, True, True, False]
+    existing = "inserted" if force_add else "skipped_existing"
+    assert outcomes == [existing, "inserted", "inserted", "filtered", existing]
+    assert [uid is not None for uid in ref_uids] == [force_add, True, True, False, force_add]
     with duckdb.connect(str(main_db), read_only=True) as conn:
         refs = conn.execute(
             "SELECT inchi_key, adduct, ref_id, collision_energy, mz FROM msms_refs ORDER BY ref_id"
         ).fetchall()
-    expected = [("existing", "[M+H]+", "previous", None, [50.0])]
+    expected = [
+        ("existing", "[M+Na]+", "nist_prev", None, [50.0]),
+        ("existing", "[M+H]+", "previous", None, [50.0]),
+        ("existing", "[M+H-H2O]+", "previous_h2o", None, [50.0]),
+    ]
     if force_add:
         expected.append(("existing", "[M+H]+", "run_0", 10.0, [50.0]))
     expected += [("existing", "[M+Na]+", "run_1", 11.0, [50.0]), ("new", "[M+H]+", "run_2", 12.0, [50.0])]
+    if force_add:
+        expected.append(("existing", "[M+H-H2O]+", "run_4", 14.0, [50.0]))
     assert refs == expected
 
 

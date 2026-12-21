@@ -378,62 +378,6 @@ _FAKE_OTHER_IDENTIFIERS_JSON = {
     }
 }
 
-_FAKE_DESCRIPTION_JSON = {
-    "Record": {
-        "Reference": [
-            {"ReferenceNumber": 1, "SourceName": "MeSH"},
-            {"ReferenceNumber": 2, "SourceName": "Wikipedia"},
-        ],
-        "Section": [
-            {
-                "TOCHeading": "Description",
-                "Information": [
-                    {
-                        "ReferenceNumber": 1,
-                        "Value": {
-                            "StringWithMarkup": [
-                                {"String": "A methylxanthine alkaloid found in coffee."}
-                            ]
-                        },
-                    },
-                    {
-                        "ReferenceNumber": 2,
-                        "Value": {
-                            "StringWithMarkup": [
-                                {"String": "Caffeine is a central nervous system stimulant."}
-                            ]
-                        },
-                    },
-                ],
-            }
-        ],
-    }
-}
-
-_FAKE_DESCRIPTION_WIKIPEDIA_ONLY_JSON = {
-    "Record": {
-        "Reference": [
-            {"ReferenceNumber": 1, "SourceName": "Wikipedia"},
-        ],
-        "Section": [
-            {
-                "TOCHeading": "Description",
-                "Information": [
-                    {
-                        "ReferenceNumber": 1,
-                        "Value": {
-                            "StringWithMarkup": [
-                                {"String": "Caffeine is a central nervous system stimulant."}
-                            ]
-                        },
-                    },
-                ],
-            }
-        ],
-    }
-}
-
-
 class TestPubChemPugViewParsing:
     """Unit tests for PUG view JSON parsing helpers in pubchem_retrieval."""
 
@@ -453,9 +397,9 @@ class TestPubChemPugViewParsing:
         assert result["hmdb_id"] == "HMDB0001847"
         assert result["kegg_id"] == "C07481"
         assert result["drugbank_id"] == "DB00201"
-        assert result["metabolights_id"] == "MTBLC27732"
         assert result["metabolomics_workbench_id"] == "MW0001"
         assert result["wikipedia_url"] == "https://en.wikipedia.org/wiki/Caffeine"
+        assert "metabolights_id" not in result  # heading present but not stored
 
     def test_fetch_pubchem_xrefs_empty_on_api_failure(self) -> None:
         """fetch_pubchem_xrefs should return all-empty strings when the API call fails."""
@@ -500,44 +444,6 @@ class TestPubChemPugViewParsing:
         assert result["cas_number"] == "58-08-2"
         assert result["chebi_id"] == ""
         assert result["wikipedia_url"] == ""
-
-    def test_fetch_pubchem_description_prefers_mesh_over_wikipedia(self) -> None:
-        """fetch_pubchem_description should prefer MeSH source over Wikipedia."""
-        from metatlas2.shared_tools.pubchem_retrieval import fetch_pubchem_description
-
-        with patch(
-            "metatlas2.shared_tools.pubchem_retrieval.fetch_pubchem_pug_view",
-            return_value=_FAKE_DESCRIPTION_JSON,
-        ):
-            result = fetch_pubchem_description("2519")
-
-        assert result == "A methylxanthine alkaloid found in coffee."
-
-    def test_fetch_pubchem_description_falls_back_to_first_when_no_preferred_source(
-        self,
-    ) -> None:
-        """fetch_pubchem_description should return the first entry when no preferred source exists."""
-        from metatlas2.shared_tools.pubchem_retrieval import fetch_pubchem_description
-
-        with patch(
-            "metatlas2.shared_tools.pubchem_retrieval.fetch_pubchem_pug_view",
-            return_value=_FAKE_DESCRIPTION_WIKIPEDIA_ONLY_JSON,
-        ):
-            result = fetch_pubchem_description("2519")
-
-        assert result == "Caffeine is a central nervous system stimulant."
-
-    def test_fetch_pubchem_description_empty_on_api_failure(self) -> None:
-        """fetch_pubchem_description should return empty string when the API call fails."""
-        from metatlas2.shared_tools.pubchem_retrieval import fetch_pubchem_description
-
-        with patch(
-            "metatlas2.shared_tools.pubchem_retrieval.fetch_pubchem_pug_view",
-            return_value={},
-        ):
-            result = fetch_pubchem_description("2519")
-
-        assert result == ""
 
     def test_wikipedia_url_spaces_replaced_with_underscores(self) -> None:
         """Wikipedia article titles with spaces should produce valid URLs."""
@@ -594,11 +500,42 @@ class TestPubChemPugViewParsing:
             "isomeric_smiles", "molecular_weight", "xlogp", "tpsa", "complexity",
             "charge", "heavy_atom_count", "hbd_count", "hba_count", "rotatable_bond_count",
             "chebi_id", "chembl_id", "hmdb_id", "kegg_id", "drugbank_id",
-            "metabolights_id", "metabolomics_workbench_id", "wikipedia_url",
-            "description", "pubchem_retrieval_date", "pubchem_compound_url",
+            "metabolomics_workbench_id", "wikipedia_url", "pubchem_retrieval_date",
         }
         missing = expected_new_cols - cols
         assert not missing, f"Missing columns in compounds table: {missing}"
+        # Always empty or derivable (pubchem_compound_url comes from pubchem_cid at read time)
+        assert not {"metabolights_id", "description", "pubchem_compound_url",
+                    "classes", "pathways", "tags"} & cols
+
+    def test_pubchem_compound_url_derived_from_cid(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        """get_compound_metadata builds pubchem_compound_url from pubchem_cid."""
+        import duckdb
+        from metatlas2.shared_tools.database_interact import (
+            create_metatlas_database,
+            get_compound_metadata,
+        )
+
+        db_path = tmp_path / "test_url.duckdb"
+        create_metatlas_database(str(db_path))
+        with duckdb.connect(str(db_path)) as conn:
+            conn.execute(
+                "INSERT INTO compounds (compound_uid, label, inchi_key, pubchem_cid) VALUES "
+                "('c1', 'with cid', 'KEY1', '5793'), ('c2', 'no cid', 'KEY2', NULL)"
+            )
+
+        everything = get_compound_metadata(str(db_path), ["KEY1", "KEY2"]).set_index("inchi_key")
+        assert everything.loc["KEY1", "pubchem_compound_url"] == (
+            "https://pubchem.ncbi.nlm.nih.gov/compound/5793"
+        )
+        assert everything.loc["KEY2", "pubchem_compound_url"] == ""
+
+        subset = get_compound_metadata(str(db_path), ["KEY1"], columns=["pubchem_compound_url"])
+        assert list(subset.columns) == ["inchi_key", "pubchem_compound_url"]
+        assert subset.iloc[0]["pubchem_compound_url"].endswith("/5793")
 
 
 # ---------------------------------------------------------------------------
@@ -1286,7 +1223,7 @@ class TestAddAtlases:
 
         conn = duckdb.connect(str(main_db_path), read_only=True)
         assoc_count = conn.execute(
-            "SELECT COUNT(*) FROM atlas_compound_associations"
+            "SELECT COUNT(*) FROM compound_mzrt WHERE atlas_uid IS NOT NULL"
         ).fetchone()[0]
         conn.close()
 
@@ -1371,11 +1308,10 @@ class TestAddAtlases:
             atlas_rows = conn.execute(
                 """
                     SELECT c.compound_uid, c.inchi_key, mzrt.label
-                    FROM atlas_compound_associations aca
-                    JOIN compounds c ON c.compound_uid = aca.compound_uid
-                    JOIN compound_mzrt mzrt ON mzrt.mz_rt_uid = aca.mz_rt_uid
-                    WHERE aca.atlas_uid = ?
-                    ORDER BY aca.association_order
+                    FROM compound_mzrt mzrt
+                    JOIN compounds c ON c.compound_uid = mzrt.compound_uid
+                    WHERE mzrt.atlas_uid = ?
+                    ORDER BY mzrt.association_order
                 """,
                 [atlas_uid],
             ).fetchall()
