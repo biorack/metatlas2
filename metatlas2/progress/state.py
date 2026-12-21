@@ -15,7 +15,8 @@ Units and their steps:
 * **standards** (one per standards run): ``setup`` (its scope names the
   input CSV's ``project_name`` values as ``project``), ``annotation``,
   ``rt_alignment``, ``deposit_preview``, ``deposit``. Step records keep the
-  ``annotation_run_id`` and ``alignment_run_id`` they worked on.
+  ``annotation_run_id``, ``alignment_run_id`` and ``deposit_id`` they worked
+  on (the run's ``annotation_run_N/rt_alignment_M/deposit_K`` folders).
 
 Only units with an *origin* event (untargeted ``discovered``, targeted and
 standards ``setup``) produce sheet rows, so jobs that started before
@@ -325,8 +326,7 @@ class ProgressState:
         for field_name in ("annotation_run_id", "alignment_run_id", "deposit_id"):
             value = event["scope"].get(field_name)
             if value is not None:
-                if field_name != "deposit_id":  # the run combination this step worked on
-                    rec[field_name] = int(value)
+                rec[field_name] = int(value)  # the run combination this step worked on
                 previous = entry["meta"].get(field_name)
                 if previous is None or int(value) >= int(previous):
                     entry["meta"][field_name] = int(value)
