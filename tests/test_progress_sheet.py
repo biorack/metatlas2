@@ -12,6 +12,8 @@ from metatlas2.progress.state import ProgressState
 
 PROJECT = "20261207_JGI_PB_511565_Soil_EXP120A_QE-HF_HILICZ_USHXG02306"
 OTHER = "20261101_EGSB_JD_500001_Root_EXP1_QE-HF_C18_USHXG00001"
+JIRA_LOOKUP = ('=LET(j,REGEXREPLACE(TRIM(XLOOKUP(B2,\'Projects\'!C:C,\'Projects\'!A:A,"")&""),"(?i)^usa[ -]*",""),'
+               'IF(REGEXMATCH(j,"^[0-9]+$"),HYPERLINK("https://issues.jgi.doe.gov/browse/USA-"&j,j),j))')
 ANALYSES = [
     {"polarity": "NEG", "atlas": "EMA", "category": "REF", "chromatography": "HILICZ"},
     {"polarity": "POS", "atlas": "EMA", "category": "REF", "chromatography": "HILICZ"},
@@ -137,23 +139,75 @@ def test_col_letter_and_norm() -> None:
 # ---------------------------------------------------------------------------
 # untargeted + projects
 # ---------------------------------------------------------------------------
-def test_untargeted_row_and_project_row(h: Harness) -> None:
+def test_untargeted_rows_per_polarity_and_project_row(h: Harness) -> None:
     h.emit("untargeted", PROJECT, "discovered", DONE)
     h.emit("untargeted", PROJECT, "mzmine", IN_PROGRESS, polarity="NEG")
     h.emit("untargeted", PROJECT, "fbmn", DONE, polarity="POS", link="https://gnps2/status?task=1")
     h.sync()
-    [row] = h.backend.records("Untargeted")
-    assert row["Project"] == PROJECT and row["Owner"] == "JGI"
-    assert row["MZmine NEG"] == IN_PROGRESS and row["MZmine POS"] == NOT_STARTED and row["FBMN POS"] == DONE
-    assert row["FBMN POS link"] == '=HYPERLINK("https://gnps2/status?task=1","open")'
-    assert row["in_user_folder"] == "na"
-    assert row["Jira"] == "=XLOOKUP(B2,'Projects'!B:B,'Projects'!A:A,\"\")&\"\""
-    assert "in-progress" in h.backend.notes["Untargeted"][1][h.backend.tabs["Untargeted"][0].index("MZmine NEG")]
+    neg, pos = h.backend.records("Untargeted")
+    assert (neg["Project"], neg["Owner"], neg["Polarity"], pos["Polarity"]) == (PROJECT, "JGI", "NEG", "POS")
+    assert neg["MZmine"] == IN_PROGRESS and pos["MZmine"] == NOT_STARTED and pos["FBMN"] == DONE
+    assert pos["FBMN link"] == '=HYPERLINK("https://gnps2/status?task=1","open")' and neg["FBMN link"] == ""
+    assert neg["in_user_folder"] == pos["in_user_folder"] == "na"
+    assert neg["Jira"] == JIRA_LOOKUP and pos["Jira"] == JIRA_LOOKUP.replace("(B2,", "(B3,")
+    assert "in-progress" in h.backend.notes["Untargeted"][1][h.backend.tabs["Untargeted"][0].index("MZmine")]
     [proj] = h.backend.records("Projects")
-    assert (proj["Owner"], proj["Acquired"], proj["Proposal"], proj["Chrom"]) == ("JGI", "2026-12-07", "511565",
-                                                                                 "HILICZ")
+    assert (proj["Owner"], proj["Acquired"], proj["Proposal"], proj["PI"], proj["Chrom"]) == (
+        "JGI", "2026-12-07", "511565", "PB", "HILICZ")
     assert proj["Untargeted"] == IN_PROGRESS and proj["Targeted"] == NOT_STARTED and proj["Custom Analysis"] == NA
-    assert proj["Reviewed"] == "not-ready"
+    assert proj["Untargeted detail"] == "NEG: 0/3 · POS: 1/3"
+    assert proj["Targ/Untarg Review"] == "not-ready" and proj["Results sent to user"] == "no"
+    assert proj["Priority"] == "na"
+
+
+def test_upload_is_shown_on_both_polarity_rows(h: Harness) -> None:
+    h.emit("untargeted", PROJECT, "discovered", DONE)
+    h.emit("untargeted", PROJECT, "upload", DONE, link="https://drive/zip")
+    h.sync()
+    rows = h.backend.records("Untargeted")
+    assert {(r["Upload"], r["Gdrive link"], r["in_user_folder"]) for r in rows} == {
+        (DONE, '=HYPERLINK("https://drive/zip","open")', "no")}
+
+
+@pytest.mark.parametrize("neg, pos, expected", [
+    ((DONE, DONE, DONE), (DONE, IN_PROGRESS, NOT_STARTED), "NEG: 3/3 · POS: 1/3"),
+    ((DONE, DONE, NA), (DONE, FAILED, NA), "NEG: 2/2 · POS: error"),
+    ((NA, NA, NA), (DONE, NOT_STARTED, NOT_STARTED), "NEG: na · POS: 1/3"),
+])
+def test_untargeted_detail(h: Harness, neg: tuple[str, ...], pos: tuple[str, ...], expected: str) -> None:
+    h.emit("untargeted", PROJECT, "discovered", DONE)
+    for pol, statuses in (("NEG", neg), ("POS", pos)):
+        for step, status in zip(("mzmine", "fbmn", "eb"), statuses):
+            if status != NOT_STARTED:
+                h.emit("untargeted", PROJECT, step, status, polarity=pol)
+    h.sync()
+    assert h.backend.records("Projects")[0]["Untargeted detail"] == expected
+
+
+def test_jira_number_becomes_a_link_and_other_tabs_follow(h: Harness) -> None:
+    h.emit("untargeted", PROJECT, "discovered", DONE)
+    h.emit("untargeted", OTHER, "discovered", DONE)
+    h.sync()
+    h.backend.set_cell("Projects", {"Project": PROJECT}, "Jira", 374)
+    h.backend.set_cell("Projects", {"Project": OTHER}, "Jira", "USA-12")
+    h.sync()
+    jira = {r["Project"]: r["Jira"] for r in h.backend.records("Projects")}
+    assert jira == {PROJECT: '=HYPERLINK("https://issues.jgi.doe.gov/browse/USA-374","374")',
+                    OTHER: '=HYPERLINK("https://issues.jgi.doe.gov/browse/USA-12","12")'}
+    # Anything that is not a ticket number is left as typed.
+    h.backend.set_cell("Projects", {"Project": PROJECT}, "Jira", "see OTHER")
+    h.sync()
+    assert h.backend.find("Projects", Project=PROJECT)[0]["Jira"] == "see OTHER"
+
+
+def test_jira_link_and_formula_helpers() -> None:
+    assert sh.jira_link(" usa-0374 ") == '=HYPERLINK("https://issues.jgi.doe.gov/browse/USA-0374","0374")'
+    assert sh.jira_link(375.0) == '=HYPERLINK("https://issues.jgi.doe.gov/browse/USA-375","375")'
+    assert [sh.jira_link(v) for v in ("", "JGIMET-42", True, "=HYPERLINK(\"x\",\"1\")")] == [None] * 4
+    assert sh.is_jira_formula(JIRA_LOOKUP) and sh.is_jira_formula('=XLOOKUP(B2,Projects!B:B,Projects!A:A,"")&""')
+    assert not sh.is_jira_formula("374") and not sh.is_jira_formula('=HYPERLINK("x","374")')
+    formula = sh.jira_formula({"Jira": 0, "Project": 1}, {"Jira": 0, "Run name": 1, "Project": 2})
+    assert formula.template.startswith("=LET(j,REGEXREPLACE(TRIM(XLOOKUP(C{row},'Projects'!B:B,")
 
 
 def test_units_without_origin_get_no_rows(h: Harness) -> None:
@@ -169,7 +223,7 @@ def test_projects_tab_owner_filter(h: Harness, monkeypatch: pytest.MonkeyPatch) 
     h.emit("untargeted", PROJECT, "discovered", DONE)
     h.emit("untargeted", OTHER, "discovered", DONE)
     h.sync()
-    assert len(h.backend.records("Untargeted")) == 2
+    assert len(h.backend.records("Untargeted")) == 4  # two polarities per project
     assert [r["Project"] for r in h.backend.records("Projects")] == [PROJECT]
 
 
@@ -178,18 +232,22 @@ def test_human_columns_survive_and_in_user_folder_transition(h: Harness) -> None
     h.sync()
     h.backend.set_cell("Projects", {"Project": PROJECT}, "Notes", "waiting on PI")
     h.backend.set_cell("Projects", {"Project": PROJECT}, "Jira", "JGIMET-42")
-    h.backend.set_cell("Untargeted", {"Project": PROJECT}, "Jira", "typed over")
+    h.backend.set_cell("Projects", {"Project": PROJECT}, "PI", "Smith")
+    h.backend.set_cell("Projects", {"Project": PROJECT}, "Results sent to user", "yes")
+    h.backend.set_cell("Untargeted", {"Project": PROJECT, "Polarity": "NEG"}, "Jira", "typed over")
     h.emit("untargeted", PROJECT, "upload", DONE, link="https://drive/zip")
     h.sync()
-    [row] = h.backend.records("Untargeted")
-    assert row["Upload"] == DONE and row["in_user_folder"] == "no" and row["Jira"] == "typed over"
-    assert h.backend.records("Projects")[0]["Notes"] == "waiting on PI"
-    assert h.backend.records("Projects")[0]["Jira"] == "JGIMET-42"
+    neg, pos = h.backend.records("Untargeted")
+    assert neg["Upload"] == pos["Upload"] == DONE and neg["in_user_folder"] == pos["in_user_folder"] == "no"
+    assert neg["Jira"] == "typed over" and pos["Jira"].startswith("=LET(")
+    proj = h.backend.records("Projects")[0]
+    assert (proj["Notes"], proj["Jira"], proj["PI"], proj["Results sent to user"]) == (
+        "waiting on PI", "JGIMET-42", "Smith", "yes")
     # The analyst moves the zip; later events never reset it.
-    h.backend.set_cell("Untargeted", {"Project": PROJECT}, "in_user_folder", "yes")
+    h.backend.set_cell("Untargeted", {"Project": PROJECT, "Polarity": "POS"}, "in_user_folder", "yes")
     h.emit("untargeted", PROJECT, "upload", DONE, link="https://drive/zip2")
     h.sync()
-    assert h.backend.records("Untargeted")[0]["in_user_folder"] == "yes"
+    assert h.backend.find("Untargeted", Polarity="POS")[0]["in_user_folder"] == "yes"
 
 
 def test_new_rows_go_on_top(h: Harness) -> None:
@@ -197,12 +255,14 @@ def test_new_rows_go_on_top(h: Harness) -> None:
     h.sync()
     h.emit("untargeted", PROJECT, "discovered", DONE)
     h.sync()
-    assert [r["Project"] for r in h.backend.records("Untargeted")] == [PROJECT, OTHER]
-    # The older row's Jira formula followed it down (row refs are resolved at write time).
-    assert h.backend.cell("Untargeted", 1, "Jira").startswith("=XLOOKUP(B2,")
+    assert [(r["Project"], r["Polarity"]) for r in h.backend.records("Untargeted")] == [
+        (PROJECT, "NEG"), (PROJECT, "POS"), (OTHER, "NEG"), (OTHER, "POS")]
+    # Row references are resolved at write time, after the inserts.
+    assert h.backend.cell("Untargeted", 1, "Jira") == JIRA_LOOKUP
+    assert h.backend.cell("Untargeted", 2, "Jira") == JIRA_LOOKUP.replace("(B2,", "(B3,")
 
 
-def test_untargeted_rollup_includes_eb_and_reviewed_transition(h: Harness) -> None:
+def test_untargeted_rollup_includes_eb_and_review_transition(h: Harness) -> None:
     h.emit("untargeted", PROJECT, "discovered", DONE)
     for step in ("mzmine", "fbmn", "gnps2_download"):
         for pol in ("NEG", "POS"):
@@ -219,16 +279,18 @@ def test_untargeted_rollup_includes_eb_and_reviewed_transition(h: Harness) -> No
     for pol in ("NEG", "POS"):
         for step in ("auto_id", "curation", "summary", "upload"):
             h.emit("targeted", PROJECT, step, DONE, rta=0, tga=0, polarity=pol, atlas="EMA")
+    _setup_run(h, 1, custom=True)  # an unfinished custom analysis does not hold up the review
     h.sync()
     proj = h.backend.records("Projects")[0]
-    assert (proj["Untargeted"], proj["Targeted"], proj["Custom Analysis"]) == (DONE, DONE, NA)
-    assert proj["Reviewed"] == "ready-for-review"
-    assert proj["Targeted detail"] == "RTA0/TGA0 · complete · 2/2 done"
+    assert (proj["Untargeted"], proj["Targeted"], proj["Custom Analysis"]) == (DONE, DONE, IN_PROGRESS)
+    assert proj["Targ/Untarg Review"] == "ready-for-review"
+    assert proj["Targeted detail"] == "RTA0+TGA0 · complete · 2/2"
+    assert proj["Untargeted detail"] == "NEG: 3/3 · POS: 2/2"
     # Human review is kept on later syncs.
-    h.backend.set_cell("Projects", {"Project": PROJECT}, "Reviewed", "reviewed")
+    h.backend.set_cell("Projects", {"Project": PROJECT}, "Targ/Untarg Review", "reviewed")
     h.emit("untargeted", PROJECT, "upload", DONE)
     h.sync()
-    assert h.backend.records("Projects")[0]["Reviewed"] == "reviewed"
+    assert h.backend.records("Projects")[0]["Targ/Untarg Review"] == "reviewed"
 
 
 # ---------------------------------------------------------------------------
@@ -246,7 +308,7 @@ def test_each_run_gets_rows_and_newest_is_ticked(h: Harness) -> None:
     ticks = {(r["TGA"], r["Polarity"]): r["Rollup"] for r in h.backend.records("Targeted")}
     assert ticks == {(1, "NEG"): True, (1, "POS"): True, (0, "NEG"): False, (0, "POS"): False}
     assert [r["TGA"] for r in h.backend.records("Targeted")][:2] == [1, 1]
-    assert h.backend.records("Projects")[0]["Targeted detail"].startswith("RTA0/TGA1 · rt align · 0/2 done")
+    assert h.backend.records("Projects")[0]["Targeted detail"] == "RTA0+TGA1 · rt align · 0/2"
 
 
 def test_manual_tick_persists_until_newer_run(h: Harness) -> None:
@@ -296,7 +358,7 @@ def test_custom_flag_rows_go_to_custom_tab(h: Harness) -> None:
     custom = h.backend.records("Custom")
     assert {(r["TGA"], r["Type"], r["Rollup"]) for r in custom} == {(2, "custom", True)}
     proj = h.backend.records("Projects")[0]
-    assert proj["Custom Analysis"] == IN_PROGRESS and proj["Custom detail"].startswith("RTA0/TGA2")
+    assert proj["Custom Analysis"] == IN_PROGRESS and proj["Custom detail"].startswith("RTA0+TGA2")
 
 
 def test_type_change_in_sheet_moves_row_and_reticks_source(h: Harness) -> None:
@@ -310,7 +372,7 @@ def test_type_change_in_sheet_moves_row_and_reticks_source(h: Harness) -> None:
     assert h.reclassified == [(PROJECT, {"rta": 0, "tga": 1, "polarity": "NEG", "atlas": "EMA", "type": "custom"})]
     [moved] = h.backend.records("Custom")
     assert (moved["TGA"], moved["Type"], moved["Rollup"], moved["RT align"]) == (1, "custom", True, DONE)
-    assert moved["Jira"].startswith("=XLOOKUP(B2,")
+    assert moved["Jira"] == JIRA_LOOKUP
     assert h.backend.notes["Custom"][1]  # hover notes regenerated from state
     targeted = {(r["TGA"], r["Polarity"]): r["Rollup"] for r in h.backend.records("Targeted")}
     assert targeted == {(1, "POS"): True, (0, "NEG"): True, (0, "POS"): False}
@@ -357,21 +419,36 @@ def test_release_note_and_results_link(h: Harness) -> None:
 # standards
 # ---------------------------------------------------------------------------
 def test_standards_row_and_review_transition(h: Harness) -> None:
-    h.emit("standards", "std_run_1", "setup", DONE)
+    h.emit("standards", "std_run_1", "setup", DONE, project=PROJECT)
     h.emit("standards", "std_run_1", "annotation", IN_PROGRESS, annotation_run_id=1)
     h.sync()
     [row] = h.backend.records("Standards")
-    assert (row["Setup"], row["Annotation"], row["Review"], row["Annotation run"]) == (DONE, IN_PROGRESS,
-                                                                                        "not-ready", 1)
+    assert (row["Project"], row["Setup"], row["Annotation"], row["Annotation Review"], row["Annotation version"]) \
+        == (PROJECT, DONE, IN_PROGRESS, "not-ready", "1")
+    assert row["Jira"] == JIRA_LOOKUP.replace("XLOOKUP(B2,", "XLOOKUP(C2,")
     h.emit("standards", "std_run_1", "annotation", DONE, link="https://drive/std", annotation_run_id=1)
     h.sync()
-    assert h.backend.records("Standards")[0]["Review"] == "ready-for-review"
-    h.backend.set_cell("Standards", {"Run name": "std_run_1"}, "Review", "changes-requested")
-    h.emit("standards", "std_run_1", "rt_alignment", DONE)
+    assert h.backend.records("Standards")[0]["Annotation Review"] == "ready-for-review"
+    h.backend.set_cell("Standards", {"Run name": "std_run_1"}, "Annotation Review", "changes-requested")
+    h.emit("standards", "std_run_1", "rt_alignment", DONE, annotation_run_id=1, alignment_run_id=2)
     h.sync()
     row = h.backend.records("Standards")[0]
-    assert row["Review"] == "changes-requested" and row["RT align"] == DONE
+    assert row["Annotation Review"] == "changes-requested" and row["RT align"] == DONE
     assert row["Results link"] == '=HYPERLINK("https://drive/std","open")'
+    assert row["Annotation version"] == "1-2"
+    # A newer annotation run that has not been aligned yet.
+    h.emit("standards", "std_run_1", "annotation", IN_PROGRESS, annotation_run_id=3)
+    h.emit("standards", "std_run_1", "deposit_preview", DONE)
+    h.sync()
+    row = h.backend.records("Standards")[0]
+    assert (row["Annotation version"], row["Deposit Review"]) == ("3", DONE)
+
+
+def test_standards_row_without_project(h: Harness) -> None:
+    h.emit("standards", "std_run_2", "setup", IN_PROGRESS)
+    h.sync()
+    [row] = h.backend.records("Standards")
+    assert (row["Project"], row["Annotation version"], row["Annotation Review"]) == ("", "", "not-ready")
 
 
 # ---------------------------------------------------------------------------
@@ -407,6 +484,13 @@ def test_dry_run_backend_writes_nothing(h: Harness) -> None:
     lines: list[str] = []
     sh.sync_sheet(sh.DryRunBackend(h.backend, lines.append), h.state, h.touched)
     assert h.backend.records("Untargeted") == [] and any("insert" in line for line in lines)
+
+
+def test_no_header_looks_like_a_coloured_value() -> None:
+    """Colour rules start at the header row and Sheets compares text case-insensitively."""
+    values = {v.lower() for v in sh.VALUE_COLORS}
+    for spec in sh.TAB_SPECS:
+        assert not [c.name for c in spec.columns if c.name.lower() in values], spec.name
 
 
 def test_format_requests_cover_every_tab() -> None:

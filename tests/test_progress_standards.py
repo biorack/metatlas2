@@ -37,12 +37,12 @@ def _events(progress_dir: Path, step: str | None = None) -> list[dict]:
 # -- setup -----------------------------------------------------------------------------------
 
 
-def _setup(tmp_path, monkeypatch, extraction) -> Path:
+def _setup(tmp_path, monkeypatch, extraction, csv_text: str = "compound_name\nA\n") -> Path:
     root = tmp_path / "new-project"
     config_file = tmp_path / "config.yaml"
     config_file.write_text("project: {}\n")
     input_file = tmp_path / "standards.csv"
-    input_file.write_text("compound_name\nA\n")
+    input_file.write_text(csv_text)
     config = {"project": {**CONFIG["project"], "standards_input_file": str(input_file)}}
     monkeypatch.setattr("metatlas2.shared_tools.load_tools.load_standards_config", lambda _: config)
     monkeypatch.setattr(db, "get_project_output_root", lambda _: root)
@@ -71,6 +71,17 @@ def test_setup_done_lists_failed_extraction_groups(tmp_path, monkeypatch, _progr
     assert [(e["step"], e["status"]) for e in events] == [("setup", "in-progress"), ("setup", "done")]
     assert events[-1]["workflow"] == "standards" and events[-1]["unit"] == "run"
     assert events[-1]["detail"] == "2 compounds, 2 files; NEG HILIC: extraction failed (RuntimeError: boom)"
+
+
+def test_setup_records_the_input_project_names(tmp_path, monkeypatch, _progress_events_in_tmp):
+    csv_text = "compound_name,project_name\nA,P1\nB, P1 \nC,P2\nD,\n"
+    run_standards_annotation(str(_setup(tmp_path, monkeypatch, lambda *a, **k: _data(1), csv_text)))
+    assert {e["scope"].get("project") for e in _events(_progress_events_in_tmp)} == {"P1, P2"}
+
+
+def test_setup_without_project_name_column_records_no_project(tmp_path, monkeypatch, _progress_events_in_tmp):
+    run_standards_annotation(str(_setup(tmp_path, monkeypatch, lambda *a, **k: _data(1))))
+    assert all("project" not in e["scope"] for e in _events(_progress_events_in_tmp))
 
 
 def test_setup_without_extracted_data_is_failed(tmp_path, monkeypatch, _progress_events_in_tmp):

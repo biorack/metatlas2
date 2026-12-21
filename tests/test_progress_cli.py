@@ -101,4 +101,5 @@ def test_sync_all_rewrites_deleted_rows(fake: FakeBackend) -> None:
     rp.main(["sync"])
     assert fake.records("Untargeted") == []
     rp.main(["sync", "--all"])
-    assert [r["Project"] for r in fake.records("Untargeted")] == [PROJECT]
+    assert [(r["Project"], r["Polarity"]) for r in fake.records("Untargeted")] == [(PROJECT, "NEG"),
+                                                                                   (PROJECT, "POS")]
