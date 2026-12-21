@@ -78,7 +78,7 @@
 
 set -euo pipefail
 
-ZENODO_MAIN_DB_DOI="https://doi.org/10.5281/zenodo.24984802"
+ZENODO_MAIN_DB_DOI="https://doi.org/10.5281/zenodo.25507140"
 ZENODO_SANDBOX_DATA_DOI="https://doi.org/10.5281/zenodo.24517305"
 
 IMAGE_REPO="ghcr.io/biorack/metatlas2"
