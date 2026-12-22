@@ -4,16 +4,24 @@ Runs hourly from msdata's scrontab (``scripts/ingest/check_ingest_health.sh``) o
 the host with ``/usr/bin/python3.11``, like the converter, so only the standard
 library may be imported here.
 
-Two kinds of problems are reported:
+Three kinds of problems are reported:
 
 * **Stale jobs.** Each scheduled job writes a known line to its run log every
   time it runs (e.g. the converters' ``Successfully started file conversion``).
   If the newest such line is older than the job's threshold, the job has
   stopped running: a broken wrapper, an unreadable checkout or a disabled
-  scrontab entry all look like this.
-* **New failure lines** in the scron ``-o`` logs since the previous check:
-  ``Permission denied``, ``DUE TO TIME LIMIT``, ``oom_kill`` and ``command not
-  found``. A ``#DISABLED`` entry in ``scrontab -l`` is reported too.
+  scrontab entry all look like this. The transfer from metabo-dtn is checked
+  the same way, from the dtn04 rsync daemon's log: the newest *successful*
+  session for each subdir.
+* **New failure lines** in the scron ``-o`` logs and the rsync daemon log since
+  the previous check: ``Permission denied``, ``DUE TO TIME LIMIT``,
+  ``oom_kill``, ``command not found`` and ``Disk quota exceeded``, plus
+  ``ERROR:`` lines in ``update_prod.log``. A ``#DISABLED`` entry in
+  ``scrontab -l`` is reported too.
+* **A stuck deploy.** ``update_prod.sh`` waits for CI to build the image of a
+  new commit on main, logging ``... is not available yet ... Will retry`` every
+  run. If it has waited longer than ``deploy_wait_hours`` (the CI build failed),
+  production is still on the previous commit.
 
 One email goes out when the set of problems changes, again every
 ``repeat_hours`` while it persists, and once more when everything is healthy
@@ -31,7 +39,7 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -46,25 +54,40 @@ ERROR_PATTERNS = {
     "DUE TO TIME LIMIT": "killed at the time limit",
     "oom_kill": "out of memory",
     "command not found": "command not found",
+    "Disk quota exceeded": "disk quota exceeded",
 }
-_TIMESTAMP = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
+#: metatlas2 logs start lines with ``YYYY-MM-DD HH:MM:SS``; the rsync daemon with ``YYYY/MM/DD HH:MM:SS``.
+_TIMESTAMP = re.compile(r"^(\d{4})[-/](\d{2})[-/](\d{2}) (\d{2}:\d{2}:\d{2})")
+#: A line of the rsync daemon log: ``2026/12/22 10:40:02 [2858539] rsync to jgi/ from ...``.
+_RSYNCD_LINE = re.compile(r"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} \[(\d+)\] (.*)$")
+_DEPLOY_WAITING = re.compile(r"Image \S+:sha-([0-9a-f]+) is not available yet")
 
 
 @dataclass(frozen=True)
 class FreshnessCheck:
-    """A job that must have logged *marker* (or, without a marker, touched *path*) within *max_age_hours*."""
+    """A job that must have logged *marker* (or, without a marker, touched *path*) within *max_age_hours*.
+
+    With *rsync_module*, *path* is the rsync daemon log and the job is the
+    transfer into that module: it must have completed a session.
+    """
 
     name: str
     path: str
     max_age_hours: float
     marker: str | None = None
+    rsync_module: str | None = None
 
 
 def default_freshness_checks(m2650: str = M2650) -> list[FreshnessCheck]:
     """The jobs on msdata's scrontab (``scripts/deploy/msdata.scrontab``) and their thresholds."""
     conv = f"{m2650}/file_converter_logs"
     unt = f"{m2650}/untargeted_logs"
+    rsyncd = default_rsyncd_log(m2650)
     return [
+        # metabo-dtn starts a transfer every 5 min; the longest sessions take about 50 min, and
+        # dtn04 or network maintenance has paused them for up to 2 h.
+        FreshnessCheck("transfer_jgi (metabo-dtn -> dtn04)", rsyncd, 2, rsync_module="jgi"),
+        FreshnessCheck("transfer_egsb (metabo-dtn -> dtn04)", rsyncd, 2, rsync_module="egsb"),
         # Every */5 converter run logs "started", even one that finds the lock held.
         FreshnessCheck("jgi_converter", f"{conv}/jgi.log", 1, "Successfully started file conversion"),
         FreshnessCheck("egsb_converter", f"{conv}/egsb.log", 1, "Successfully started file conversion"),
@@ -80,8 +103,25 @@ def default_freshness_checks(m2650: str = M2650) -> list[FreshnessCheck]:
 MYSQL_BACKUP_LOG = "/global/cfs/cdirs/metatlas/mysql_backups/mysql_backup.log"
 
 
+def default_rsyncd_log(m2650: str = M2650) -> str:
+    """The dtn04 rsync daemon's log (``log file`` in scripts/ingest/rsyncd.dtn04.nersc.gov.conf)."""
+    return f"{m2650}/rsyncd/logs/rsyncd.dtn04.nersc.gov.log"
+
+
+def default_deploy_log(m2650: str = M2650) -> str:
+    """``update_prod.sh``'s scron ``-o`` log."""
+    return f"{m2650}/deploy_logs/update_prod.log"
+
+
+def default_extra_patterns(m2650: str = M2650) -> dict[str, dict[str, str]]:
+    """Failure text reported only for one log: ``{path: {pattern: label}}``."""
+    # update_prod.sh logs every failure (its own checks and any failed command) as "ERROR: ...".
+    return {default_deploy_log(m2650): {"ERROR:": "deploy failed"}}
+
+
 def default_scron_logs(m2650: str = M2650, mysql_backup_log: str = MYSQL_BACKUP_LOG) -> list[str]:
-    """scron ``-o`` files to scan for new failure lines (see scripts/deploy/msdata.scrontab)."""
+    """Logs to scan for new failure lines: msdata's scron ``-o`` files (scripts/deploy/msdata.scrontab)
+    and the dtn04 rsync daemon's log."""
     return [
         f"{m2650}/file_converter_logs/scrontab_jgi.log",
         f"{m2650}/file_converter_logs/scrontab_egsb.log",
@@ -91,9 +131,10 @@ def default_scron_logs(m2650: str = M2650, mysql_backup_log: str = MYSQL_BACKUP_
         f"{m2650}/aws_s3_sync_log/scrontab_jgi.log",
         f"{m2650}/aws_s3_sync_log/scrontab_egsb.log",
         f"{m2650}/aws_s3_sync_log/scrontab_full.log",
-        f"{m2650}/deploy_logs/update_prod.log",
+        default_deploy_log(m2650),
         f"{m2650}/ingest_health/weekly_reports.log",
         mysql_backup_log,
+        default_rsyncd_log(m2650),
     ]
 
 
@@ -102,23 +143,26 @@ def default_scron_logs(m2650: str = M2650, mysql_backup_log: str = MYSQL_BACKUP_
 # ---------------------------------------------------------------------------
 
 
-def last_marker_time(path: str, marker: str, tail_bytes: int = 4 * 1024 * 1024) -> float | None:
-    """Epoch time of the newest line containing *marker* in *path* (then ``path.1``, after rotation).
+def line_time(line: str) -> float | None:
+    """Epoch time of a log line starting ``YYYY-MM-DD HH:MM:SS`` or ``YYYY/MM/DD HH:MM:SS`` (local time)."""
+    m = _TIMESTAMP.match(line)
+    if not m:
+        return None
+    return datetime.strptime("{}-{}-{} {}".format(*m.groups()), "%Y-%m-%d %H:%M:%S").timestamp()
 
-    Lines must start with ``YYYY-MM-DD HH:MM:SS`` (local time), as metatlas2's logs do.
-    """
+
+def _search_log(path: str, find: Callable[[list[str]], float | None],
+                tail_bytes: int = 4 * 1024 * 1024) -> float | None:
+    """Apply *find* to the end of *path*, then all of it, then ``path.1`` (after rotation)."""
     for candidate in (path, f"{path}.1"):
         try:
             size = os.path.getsize(candidate)
             with open(candidate, "rb") as fh:
                 for start in (max(0, size - tail_bytes), 0):
                     fh.seek(start)
-                    lines = fh.read().decode("utf-8", errors="replace").splitlines()
-                    for line in reversed(lines):
-                        if marker in line:
-                            m = _TIMESTAMP.match(line)
-                            if m:
-                                return datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
+                    found = find(fh.read().decode("utf-8", errors="replace").splitlines())
+                    if found is not None:
+                        return found
                     if start == 0:
                         break
         except OSError:
@@ -126,11 +170,89 @@ def last_marker_time(path: str, marker: str, tail_bytes: int = 4 * 1024 * 1024) 
     return None
 
 
+def last_marker_time(path: str, marker: str, tail_bytes: int = 4 * 1024 * 1024) -> float | None:
+    """Epoch time of the newest timestamped line containing *marker* in *path* (then ``path.1``)."""
+    def find(lines: list[str]) -> float | None:
+        for line in reversed(lines):
+            if marker in line:
+                seen = line_time(line)
+                if seen is not None:
+                    return seen
+        return None
+
+    return _search_log(path, find, tail_bytes)
+
+
+def last_rsync_transfer_time(path: str, module: str, tail_bytes: int = 4 * 1024 * 1024) -> float | None:
+    """End time of the newest successful session into *module* in the rsync daemon log *path*.
+
+    The daemon logs ``rsync to <module>/ from ...`` when a session starts and, under the same
+    ``[pid]``, ``sent N bytes  received N bytes  total size N`` only when it exits without error
+    (a failed or killed session logs ``rsync error: ...`` instead).
+    """
+    def find(lines: list[str]) -> float | None:
+        ended: dict[str, float] = {}  # pid -> end time of a later, successful session
+        for line in reversed(lines):
+            m = _RSYNCD_LINE.match(line)
+            if not m:
+                continue
+            pid, text = m.groups()
+            if text.startswith("sent ") and " bytes  received " in text:
+                seen = line_time(line)
+                if seen is not None:
+                    ended[pid] = seen
+            elif text.startswith("rsync to "):
+                end = ended.pop(pid, None)  # this session's end, if it succeeded (pids are reused)
+                if end is not None and text.startswith(f"rsync to {module}/ "):
+                    return end
+        return None
+
+    return _search_log(path, find, tail_bytes)
+
+
+def check_deploy_waiting(path: str, now: float, max_hours: float) -> dict[str, str]:
+    """A problem if ``update_prod.sh`` has waited more than *max_hours* for the same commit's image.
+
+    Reads back from the end of the log to the last ``Deployed`` line: the oldest ``not available yet``
+    line for the newest waiting commit is when the wait began.
+    """
+    def find(lines: list[str]) -> tuple[str, float] | None:
+        sha, since = None, None
+        for line in reversed(lines):
+            if " Deployed " in line:
+                break
+            m = _DEPLOY_WAITING.search(line)
+            if not m:
+                continue
+            if sha is None:
+                sha = m.group(1)
+            elif m.group(1) != sha:
+                break
+            since = line_time(line) or since
+        return (sha, since) if sha and since else None
+
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            fh.seek(max(0, size - 1024 * 1024))
+            waiting = find(fh.read().decode("utf-8", errors="replace").splitlines())
+    except OSError:
+        return {}
+    if waiting is None or now - waiting[1] <= max_hours * 3600:
+        return {}
+    sha, since = waiting
+    return {"stale:update_prod": (
+        f"update_prod: has waited {(now - since) / 3600:.1f} h (since {datetime.fromtimestamp(since):%Y-%m-%d %H:%M}) "
+        f"for image sha-{sha}; did its CI build fail? Production is still on the previous commit. Log: {path}")}
+
+
 def check_freshness(checks: list[FreshnessCheck], now: float) -> dict[str, str]:
     """``{problem key: message}`` for jobs whose newest heartbeat is too old (or missing)."""
     problems: dict[str, str] = {}
     for check in checks:
-        if check.marker is None:
+        if check.rsync_module is not None:
+            seen = last_rsync_transfer_time(check.path, check.rsync_module)
+        elif check.marker is None:
             try:
                 seen: float | None = os.path.getmtime(check.path)
             except OSError:
@@ -138,7 +260,8 @@ def check_freshness(checks: list[FreshnessCheck], now: float) -> dict[str, str]:
         else:
             seen = last_marker_time(check.path, check.marker)
         if seen is None:
-            problems[f"stale:{check.name}"] = f"{check.name}: no run found in {check.path}"
+            what = "successful session" if check.rsync_module else "run"
+            problems[f"stale:{check.name}"] = f"{check.name}: no {what} found in {check.path}"
         elif now - seen > check.max_age_hours * 3600:
             age = (now - seen) / 3600
             problems[f"stale:{check.name}"] = (
@@ -147,12 +270,15 @@ def check_freshness(checks: list[FreshnessCheck], now: float) -> dict[str, str]:
     return problems
 
 
-def scan_new_errors(paths: list[str], offsets: dict[str, int], max_examples: int = 3) -> dict[str, str]:
-    """Failure lines added to each scron log since *offsets* (updated in place).
+def scan_new_errors(paths: list[str], offsets: dict[str, int], max_examples: int = 3,
+                    extra_patterns: dict[str, dict[str, str]] | None = None) -> dict[str, str]:
+    """Failure lines added to each log since *offsets* (updated in place).
 
+    ``ERROR_PATTERNS`` apply to every log, *extra_patterns* (``{path: {pattern: label}}``) to one.
     A file seen for the first time is only recorded (its history is not reported);
     a file that shrank (rotated or truncated) is read from the start.
     """
+    extra_patterns = extra_patterns or {}
     problems: dict[str, str] = {}
     for path in paths:
         try:
@@ -172,7 +298,7 @@ def scan_new_errors(paths: list[str], offsets: dict[str, int], max_examples: int
                 new = fh.read(size - start).decode("utf-8", errors="replace").splitlines()
         except OSError:
             continue
-        for pattern, label in ERROR_PATTERNS.items():
+        for pattern, label in {**ERROR_PATTERNS, **extra_patterns.get(path, {})}.items():
             hits = [line.strip() for line in new if pattern in line]
             if hits:
                 examples = "\n      ".join(h[:300] for h in hits[-max_examples:])
@@ -273,6 +399,9 @@ def run_health_check(
     mailer: Callable[[str, str, list[str], str | None], None] = send_mail,
     disabled_check: Callable[[], dict[str, str]] = check_disabled_scrontab,
     out=None,
+    extra_patterns: dict[str, dict[str, str]] | None = None,
+    deploy_log: str | None = None,
+    deploy_wait_hours: float = 2,
 ) -> int:
     """Run all checks and email if needed.
 
@@ -286,7 +415,12 @@ def run_health_check(
     state_path = Path(state_dir) / "state.json"
     state = load_state(state_path)
     offsets = dict(state.get("offsets", {}))
-    problems = {**check_freshness(freshness, now), **scan_new_errors(scron_logs, offsets), **disabled_check()}
+    problems = {
+        **check_freshness(freshness, now),
+        **scan_new_errors(scron_logs, offsets, extra_patterns=extra_patterns),
+        **(check_deploy_waiting(deploy_log, now, deploy_wait_hours) if deploy_log else {}),
+        **disabled_check(),
+    }
     action = decide(problems, state, now, repeat_hours)
     host = os.uname().nodename
     subject = body = ""
@@ -322,6 +456,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repeat_hours", type=float, default=24, help="Re-send while a problem persists this long.")
     p.add_argument("--max_age_hours", type=float, default=None,
                    help="Override every job's staleness threshold (for testing the alert).")
+    p.add_argument("--deploy_wait_hours", type=float, default=2,
+                   help="Alert when update_prod.sh has waited this long for a commit's CI image.")
     p.add_argument("--dry_run", "--dry-run", dest="dry_run", action="store_true",
                    help="Print the report; send nothing and keep the state unchanged.")
     return p
@@ -331,12 +467,15 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     checks = default_freshness_checks(args.m2650_dir)
     if args.max_age_hours is not None:
-        checks = [FreshnessCheck(c.name, c.path, args.max_age_hours, c.marker) for c in checks]
+        checks = [replace(c, max_age_hours=args.max_age_hours) for c in checks]
     return run_health_check(
         state_dir=args.state_dir,
         recipients_file=args.recipients_file,
         freshness=checks,
         scron_logs=default_scron_logs(args.m2650_dir),
+        extra_patterns=default_extra_patterns(args.m2650_dir),
+        deploy_log=default_deploy_log(args.m2650_dir),
+        deploy_wait_hours=args.deploy_wait_hours,
         repeat_hours=args.repeat_hours,
         dry_run=args.dry_run,
         sender=os.environ.get("METATLAS2_REPORT_SENDER") or None,
