@@ -1,0 +1,152 @@
+# msdata's scrontab on Perlmutter: every scheduled job before and around the metatlas2 pipelines.
+#
+# This file is the source of truth: edit it here, merge to main, then reinstall as msdata:
+#     scrontab /global/common/software/m2650/metatlas2/scripts/deploy/msdata.scrontab
+# (`scrontab -l` shows what is installed.) One-time setup is in docs/raw_data_ingest.md,
+# "Production deployment".
+#
+# All code runs from the production clone /global/common/software/m2650/metatlas2, which
+# update_prod keeps on origin/main together with the metatlas2 image (never from a
+# development checkout). The cron QOS allows at most 2 CPUs (4 GB) and 24 h per job.
+# Times are Pacific (the Slurm controller's).
+
+######## DEPLOYMENT AND MONITORING ########
+# Fast-forward the clone to origin/main once CI has built that commit's image.
+#SCRON --job-name update_prod
+#SCRON -q cron
+#SCRON -A m2650
+#SCRON -t 00:30:00
+#SCRON -o /global/cfs/cdirs/m2650/deploy_logs/update_prod.log
+#SCRON --open-mode=append
+*/10 * * * * /global/common/software/m2650/metatlas2/scripts/deploy/update_prod.sh
+
+# Email when a job stops running or its scron log shows failures (metatlas2/ingest/health.py).
+#SCRON --job-name ingest_health
+#SCRON -q cron
+#SCRON -A m2650
+#SCRON -t 00:05:00
+#SCRON -o /global/cfs/cdirs/m2650/ingest_health/health_check.log
+#SCRON --open-mode=append
+50 * * * * /global/common/software/m2650/metatlas2/scripts/ingest/check_ingest_health.sh
+
+######## FILE CONVERTERS (.raw -> .mzML -> .h5) ########
+#SCRON --job-name jgi_converter
+#SCRON -q cron
+#SCRON -A m2650
+#SCRON -t 06:00:00
+#SCRON -c 2
+#SCRON -o /global/cfs/cdirs/m2650/file_converter_logs/scrontab_jgi.log
+#SCRON --open-mode=append
+*/5 * * * * METATLAS_DATA_DIR=/global/cfs/cdirs/metatlas /global/common/software/m2650/metatlas2/scripts/metatlas2.sh convert-raw convert jgi
+
+#SCRON --job-name egsb_converter
+#SCRON -q cron
+#SCRON -A m2650
+#SCRON -t 06:00:00
+#SCRON -c 2
+#SCRON -o /global/cfs/cdirs/m2650/file_converter_logs/scrontab_egsb.log
+#SCRON --open-mode=append
+*/5 * * * * METATLAS_DATA_DIR=/global/cfs/cdirs/metatlas /global/common/software/m2650/metatlas2/scripts/metatlas2.sh convert-raw convert egsb
+
+######## UNTARGETED PIPELINE ########
+# Step 1 finds new projects on disk (PROJECT_SELECTION.discovery_source: disk), so it no longer
+# waits for the LIMS file sync, which only keeps the LIMS file tables complete: nightly.
+#SCRON --job-name untargeted_lims_update
+#SCRON -q cron
+#SCRON -A m2650
+#SCRON -t 01:00:00
+#SCRON -o /global/cfs/cdirs/m2650/untargeted_logs/lims_update_scron.log
+#SCRON --open-mode=append
+30 1 * * * METATLAS_DATA_DIR=/global/cfs/cdirs/metatlas /global/common/software/m2650/metatlas2/scripts/metatlas2.sh lims-sync
+
+#SCRON --job-name run_untargeted_pipeline
+#SCRON -q cron
+#SCRON -A m2650
+#SCRON -t 02:00:00
+#SCRON -o /global/cfs/cdirs/m2650/untargeted_logs/untargeted_pipeline_scron.log
+#SCRON --open-mode=append
+45 */2 * * * METATLAS_DATA_DIR=/global/cfs/cdirs/metatlas /global/common/software/m2650/metatlas2/scripts/metatlas2.sh untargeted run --config /global/common/software/m2650/metatlas2/configs/untargeted/untargeted_pipeline.yaml
+
+# Project progress sheet (docs/progress_tracking.md). Runs the image like every other job.
+#SCRON --job-name status_tracker
+#SCRON -q cron
+#SCRON -A m2650
+#SCRON -t 00:10:00
+#SCRON -o /global/cfs/cdirs/m2650/untargeted_logs/progress_sync_scron.out
+#SCRON --open-mode=append
+*/15 * * * * METATLAS_DATA_DIR=/global/cfs/cdirs/metatlas /global/common/software/m2650/metatlas2/scripts/metatlas2.sh progress sync
+
+######## S3 GLACIER ARCHIVE ########
+# Hourly: only projects changed in the last 2 days. Weekly: every project.
+#SCRON --job-name jgi_raw_data_to_s3_glacier
+#SCRON -q cron
+#SCRON -A m2650
+#SCRON -t 00:59:00
+#SCRON -c 2
+#SCRON -o /global/cfs/cdirs/m2650/aws_s3_sync_log/scrontab_jgi.log
+#SCRON --open-mode=append
+15 * * * * /global/common/software/m2650/metatlas2/scripts/ingest/sync_to_aws.sh jgi --changed_days 2 > /dev/null
+
+#SCRON --job-name egsb_raw_data_to_s3_glacier
+#SCRON -q cron
+#SCRON -A m2650
+#SCRON -t 00:59:00
+#SCRON -c 2
+#SCRON -o /global/cfs/cdirs/m2650/aws_s3_sync_log/scrontab_egsb.log
+#SCRON --open-mode=append
+5 * * * * /global/common/software/m2650/metatlas2/scripts/ingest/sync_to_aws.sh egsb --changed_days 2 > /dev/null
+
+#SCRON --job-name raw_data_to_s3_glacier_full
+#SCRON -q cron
+#SCRON -A m2650
+#SCRON -t 12:00:00
+#SCRON -c 2
+#SCRON -o /global/cfs/cdirs/m2650/aws_s3_sync_log/scrontab_full.log
+#SCRON --open-mode=append
+0 20 * * 6 /global/common/software/m2650/metatlas2/scripts/ingest/sync_to_aws.sh jgi > /dev/null; /global/common/software/m2650/metatlas2/scripts/ingest/sync_to_aws.sh egsb > /dev/null
+
+######## REPORTS AND LOG ROTATION ########
+# AWS sync, conversion and untargeted project emails (6 emails, one job).
+#SCRON --job-name weekly_reports
+#SCRON -q cron
+#SCRON -A m2650
+#SCRON -t 01:00:00
+#SCRON -o /global/cfs/cdirs/m2650/ingest_health/weekly_reports.log
+#SCRON --open-mode=append
+0 15 * * 2 /global/common/software/m2650/metatlas2/scripts/ingest/weekly_reports.sh 7
+
+#SCRON --job-name untargeted_warnings-errors_email_report
+#SCRON -q cron
+#SCRON -A m2650
+#SCRON -t 00:05:00
+#SCRON -o /global/cfs/cdirs/m2650/untargeted_logs/email_untargeted_warnings-errors_email_report.log
+#SCRON --open-mode=append
+0 15 * * * /global/common/software/m2650/metatlas2/scripts/untargeted/email_untargeted_pipeline_errors-warnings.sh 5
+
+#SCRON --job-name rotate_logs
+#SCRON -q cron
+#SCRON -A m2650
+#SCRON -t 00:15:00
+#SCRON -o /global/cfs/cdirs/m2650/ingest_health/logrotate.log
+#SCRON --open-mode=append
+48 2 * * * /usr/sbin/logrotate --state /global/cfs/cdirs/m2650/ingest_health/logrotate.status /global/common/software/m2650/metatlas2/scripts/ingest/logrotate.conf /global/common/software/m2650/metatlas2/scripts/ingest/logrotate.rsyncd.conf
+
+######## LEGACY METATLAS (still in use) ########
+# Weekly dump of the legacy MySQL database; identical dumps are discarded, and retention keeps
+# the newest 4 plus the newest of each of the last 6 months.
+#SCRON --job-name meta_atlas_db_backup
+#SCRON -q cron
+#SCRON -A m2650
+#SCRON -t 01:00:00
+#SCRON -o /global/cfs/cdirs/metatlas/mysql_backups/mysql_backup.log
+#SCRON --open-mode=append
+0 0 * * 5 /global/common/software/m2650/metatlas2/scripts/maintenance/backup_meta_atlas_db.sh --prune
+
+# Legacy Jupyter image: daily is enough (it was every 5 minutes).
+#SCRON --job-name shifter_pull_metatlas
+#SCRON -q cron
+#SCRON -A m2650
+#SCRON -t 00:30:00
+#SCRON -o /global/cfs/cdirs/m2650/jupyter_logs/shifter_pull_perlmutter.log
+#SCRON --open-mode=append
+0 4 * * * /usr/bin/shifterimg pull docker:doejgi/metatlas_shifter:latest

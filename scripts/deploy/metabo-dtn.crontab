@@ -1,0 +1,10 @@
+# svc-metabolomics@lbl.gov's crontab on metabo-dtn.jgi.lbl.gov: push raw data from JGI storage
+# to the rsync daemon on dtn04 (scripts/ingest/file_transfer_sync.sh). The clone in ~/metatlas2
+# follows main.
+#
+# Install on metabo-dtn:
+#     crontab $HOME/metatlas2/scripts/deploy/metabo-dtn.crontab
+*/5 * * * * cd $HOME/metatlas2 && git pull --quiet --ff-only >> $HOME/logs/git_pull.log 2>&1
+*/5 * * * * $HOME/metatlas2/scripts/ingest/file_transfer_sync.sh jgi
+*/5 * * * * $HOME/metatlas2/scripts/ingest/file_transfer_sync.sh egsb
+48 2 * * * /usr/sbin/logrotate --state $HOME/logs/logrotate.status $HOME/logs/logrotate.conf

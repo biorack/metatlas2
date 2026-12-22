@@ -9,9 +9,10 @@
 #   */5 * * * * $HOME/metatlas2/scripts/ingest/file_transfer_sync.sh egsb
 #   48 2 * * * /usr/sbin/logrotate --state $HOME/logs/logrotate.status $HOME/logs/logrotate.conf
 #
-# What is transferred (unchanged from sync.sh):
+# What is transferred (as sync.sh, except that opt-out files now match in any case):
 #   - per project directory (one level below <vol>/): *.raw files,
-#     anything under */other/ (any case of "Other"), and NO_UNTARGETED.TXT opt-out files;
+#     anything under */other/ (any case of "Other"), and the untargeted opt-out file under
+#     either name the pipeline accepts, in any case (NO_UNTARGETED.TXT, nountargeted.txt);
 #   - everything else, deeper subdirectories, $RECYCLE.BIN/, filechecks/ and
 #     Robo_copy_test/ are skipped; empty directories are not created.
 #
@@ -67,7 +68,8 @@ flock -n "$lock_file" stdbuf -oL \
       "--exclude=*/*/" \
       "--include=*/" \
       "--include=*.raw" \
-      "--include=NO_UNTARGETED.TXT" \
+      "--include=[Nn][Oo]_[Uu][Nn][Tt][Aa][Rr][Gg][Ee][Tt][Ee][Dd].[Tt][Xx][Tt]" \
+      "--include=[Nn][Oo][Uu][Nn][Tt][Aa][Rr][Gg][Ee][Tt][Ee][Dd].[Tt][Xx][Tt]" \
       "--exclude=*" \
       "--password-file=$password_file" \
       "--log-file=${log_file}" \
