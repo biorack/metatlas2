@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -44,6 +45,13 @@ def make_raw_project(
     for n in names:
         (pdir / n).write_text("")
     return names
+
+
+def set_mtimes(project_dir: Path, epoch: float, suffixes: tuple[str, ...] = (".mzML",)) -> None:
+    """Set the mtime of the files in *project_dir* ending in *suffixes* (disk discovery reads mzML mtimes)."""
+    for f in Path(project_dir).iterdir():
+        if f.name.endswith(suffixes):
+            os.utime(f, (epoch, epoch))
 
 
 def lcmsruns_df(project: str, names: list[str], raw_dir: Path, subdir: str, timeepoch: float) -> pd.DataFrame:
