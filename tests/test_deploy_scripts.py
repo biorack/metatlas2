@@ -128,6 +128,18 @@ def test_update_prod_refuses_dirty_or_diverged_checkout(deploy):
     assert res.returncode == 1 and "not a fast-forward" in res.stdout and deploy.pulls() == []
 
 
+def test_update_prod_logs_an_error_line_when_any_command_fails(deploy, tmp_path):
+    """The health check alerts on "ERROR:" lines, so a failing git command must leave one."""
+    _git(deploy.prod, "remote", "set-url", "origin", str(tmp_path / "gone.git"), env=deploy.env)
+    res = deploy.run(METATLAS2_FETCH_RETRY_SECONDS="0")
+    assert res.returncode != 0
+    [line] = [x for x in res.stdout.splitlines() if "ERROR:" in x]
+    assert 'update_prod.sh stopped: "git fetch' in line and "failed (exit" in line
+
+    res = deploy.run(METATLAS2_PROD_DIR=str(tmp_path / "missing"))
+    assert res.returncode != 0 and "ERROR: update_prod.sh stopped" in res.stdout
+
+
 # ---------------------------------------------------------------------------
 # scripts/deploy/msdata.scrontab
 # ---------------------------------------------------------------------------
@@ -181,8 +193,11 @@ def test_msdata_scrontab_runs_only_prod_clone_files_that_exist():
 def test_health_check_watches_every_scron_log_it_names():
     from metatlas2.ingest import health
 
-    outputs = {_opt(j, "-o") for j in _scron_jobs()}
+    # The rsync daemon on dtn04 writes its own log; every other watched log is a scron -o file.
+    outputs = {_opt(j, "-o") for j in _scron_jobs()} | {health.default_rsyncd_log()}
     assert set(health.default_scron_logs()) <= outputs
+    assert set(health.default_extra_patterns()) <= outputs
+    assert health.default_deploy_log() in outputs
     # Every freshness check reads a log one of the jobs writes (directly or via the job's own log).
     for check in health.default_freshness_checks():
         assert Path(check.path).parent.as_posix() in {Path(o).parent.as_posix() for o in outputs}, check
