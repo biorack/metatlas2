@@ -38,12 +38,16 @@ metatlas2.sh untargeted write-config my_untargeted.yaml
 
 ### Scheduling (scrontab)
 
-The legacy job ran every 6 hours as `msdata`. The equivalent entry looks like this:
+`msdata` runs the pipeline every 2 hours from the production clone; the entries are in [`scripts/deploy/msdata.scrontab`](../scripts/deploy/msdata.scrontab) (see [raw_data_ingest.md](raw_data_ingest.md#production-deployment)):
 
 ```bash
-#SCRON -A m2650 -q cron -t 02:00:00 --job-name run_untargeted_pipeline_v2
-#SCRON -o /global/cfs/cdirs/m2650/untargeted_logs/untargeted_pipeline_scron.out
-45 */6 * * * METATLAS_DATA_DIR=/global/cfs/cdirs/metatlas /path/to/metatlas2/scripts/metatlas2.sh untargeted run
+#SCRON --job-name run_untargeted_pipeline
+#SCRON -q cron
+#SCRON -A m2650
+#SCRON -t 02:00:00
+#SCRON -o /global/cfs/cdirs/m2650/untargeted_logs/untargeted_pipeline_scron.log
+#SCRON --open-mode=append
+45 */2 * * * METATLAS_DATA_DIR=/global/cfs/cdirs/metatlas /global/common/software/m2650/metatlas2/scripts/metatlas2.sh untargeted run --config /global/common/software/m2650/metatlas2/configs/untargeted/untargeted_pipeline.yaml
 ```
 
 The pipeline writes its own log to `PATHS.log_file`; the scron `-o` file only captures wrapper output and `sbatch` submissions. `metatlas2.sh` requires `METATLAS_DATA_DIR` to be set.
@@ -53,7 +57,7 @@ The email reports live in `scripts/untargeted/`:
 | Script | Legacy schedule | What it does |
 |---|---|---|
 | `email_untargeted_pipeline_errors-warnings.sh <runs>` | daily, `5` | Mails WARNING/ERROR/CRITICAL/Traceback lines from the last N runs |
-| `email_untargeted_project_report.sh <days> <jgi\|eb>` | weekly, `7 jgi` and `7 eb` | Mails counts of errored / running / completed-and-uploaded projects |
+| `email_untargeted_project_report.sh <days> <jgi\|eb>` | weekly, `7 jgi` and `7 eb` (from `scripts/ingest/weekly_reports.sh`) | Mails counts of errored / running / completed-and-uploaded projects |
 
 Both read their recipients from the same files as before (`/global/cfs/cdirs/metatlas/raw_data/email_untargeted_*`). Set `UNTARGETED_REPORT_SENDER` to give mailx a reply-to address.
 
@@ -65,7 +69,7 @@ Each run executes all steps in order (minus `--skip_steps`). A project normally 
 
 | # | `--skip_steps` name | What happens |
 |---|---|---|
-| 1 | `Sync` | Find new projects in LIMS `lcmsrun_plus`, write MZmine inputs, insert rows into `untargeted_tasks` |
+| 1 | `Sync` | Find new projects in `raw_data`, write MZmine inputs, insert rows into `untargeted_tasks` |
 | 2 | `MZmine_Status` | Finished MZmine jobs become `07 complete`, with feature, control and MS/MS counts and background-filtered tables. Dead jobs become `09 error` |
 | 3 | `MZmine_Submit` | Queue MZmine sbatch jobs (new projects; own errored jobs with retries left) |
 | 4 | `FBMN_Status` | Poll GNPS2 task status pages |
@@ -78,13 +82,30 @@ Every step also records its checkpoints as progress events for the "Metabolomics
 
 ### Step 1: which projects are picked up
 
-A raw-data directory (LIMS `parent_dir`) becomes a task when all of these hold:
+Step 1 scans `raw_data/<subdir>/<project>/*.mzML` in every subdirectory of `raw_data`, skipping projects already in `untargeted_tasks`. For each file it uses the same fields as LIMS `lcmsrun_plus`: polarity from name field 9, sample group from field 12, and the mzML modification time. On production the scan takes about 4 s for the ~700 untracked projects, and the whole Step 1 about 6 s and 140 MB. Reading `lcmsrun_plus` (459,000 rows) took about 44 s and 1.4 GB.
 
-- it has `POS`/`NEG` files in `lcmsrun_plus`;
+A raw-data directory becomes a task when all of these hold:
+
+- it has `POS`/`NEG` mzML files;
 - it is not already in `untargeted_tasks`;
-- its newest file is more than 3 hours old;
+- its newest mzML file is more than 3 hours old;
+- in the converted subdirectories (`converted_subdirs`, default `jgi` and `egsb`), every `.raw` file has its `.h5` or `.failed`, so conversion is finished. The `.h5` is renamed into place last, so a conversion in progress counts as unfinished. Projects that are waiting are listed in the log as `Skipping projects whose raw file conversion is not finished`;
 - at least one file name contains `MS2`/`MSMS` but not `_MS1_`;
 - there is no opt-out file (`NO_UNTARGETED.TXT` or `nountargeted.txt`, any case) in the raw-data directory. The legacy pipeline only checked `nountargeted.txt`, but the data transfer only copies `NO_UNTARGETED.TXT`, so the opt-out never took effect before.
+
+Configuration (`PROJECT_SELECTION`):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `discovery_source` | `disk` | `disk` scans `raw_data`. `lims` reads LIMS `lcmsrun_plus` as before; it is kept as a fallback for one release (`--discovery_source lims` for one run). The LIMS file sync only runs nightly, so `lims` finds new projects up to a day later |
+| `converted_subdirs` | `[jgi, egsb]` | Subdirectories where every `.raw` must be converted before a project is picked up |
+| `min_file_age_hours` | `3` | Age of the newest mzML |
+
+Before the default changed, a read-only comparison on production (2026-12-21) found the same 2,861 projects both ways, and the same Step 1 inputs for every project not yet processed. With either source, a dry run of Step 1 found no new projects. The differences, all in projects already processed:
+
+- LIMS lists 10 directories that no longer exist (1,598 files).
+- In 7 projects (213 files), LIMS took polarity and sample group from the wrong name fields (for example `QE119` as the polarity); the scan reads them from the file name, as the later steps do.
+- 45 polarity tables differed only in which background group (`ExCtrl`) went into the GNPS `CONTROL` or `CASE` column. Step 1 fills those in order of first appearance, and the order LIMS returned was arbitrary. The scan sorts files by name, so the choice is repeatable.
 
 The MZmine file list per polarity excludes:
 
@@ -257,7 +278,7 @@ The legacy scrontab jobs keep running until they are switched off. Don't run bot
 3. Optionally, rehearse against a copy of the LIMS list: `LIMS.tasks_table` in a config, or `--lims_tasks_table`.
 4. Comment out the legacy `run_untargeted_pipeline` scron entry and add the new one.
 5. Point the email scron entries at `scripts/untargeted/`.
-6. The LIMS file sync and the raw-file converter feed this pipeline (LIMS `lcmsrun_plus` and the mzML files). Both are now ported as `metatlas2.sh lims-sync` and `metatlas2.sh convert-raw`; see [raw_data_ingest.md](raw_data_ingest.md).
+6. The raw-file converter feeds this pipeline (the mzML files; `metatlas2.sh convert-raw`). Step 1 finds projects on disk, so it no longer depends on the LIMS file sync (`metatlas2.sh lims-sync`), which now runs nightly; see [raw_data_ingest.md](raw_data_ingest.md).
 
 ---
 
