@@ -103,7 +103,10 @@ def test_slurm_script_keeps_dev_pythonpath(monkeypatch: pytest.MonkeyPatch, tmp_
                                       "--image", "latest"])
     out = rta.generate_slurm_script(rta.parse_args(), {"project_directory": str(tmp_path),
                                                        "log_path": str(tmp_path / "run.log")})
-    assert f"--env=PYTHONPATH={expected} \\" in Path(out).read_text()
+    script = Path(out).read_text()
+    assert f"--env=PYTHONPATH={expected} \\" in script
+    # sbatch starts in the submit directory; it must not shadow the image's code.
+    assert "--env=PYTHONSAFEPATH=1 \\" in script
 
 
 def test_config_error_records_failed_setup(monkeypatch: pytest.MonkeyPatch, _progress_events_in_tmp: Path,

@@ -30,6 +30,7 @@ shifter --module=none \\
     --env=METATLAS_DATA_DIR={metatlas_data_dir} \\
     --env=HOME={home} \\
     --env=PYTHONPATH={pythonpath} \\
+    --env=PYTHONSAFEPATH=1 \\
     /app/.venv/bin/python -m metatlas2.targeted.run_targeted_analysis run \\
     --config "{config}" \\
     --project "{project}" \\

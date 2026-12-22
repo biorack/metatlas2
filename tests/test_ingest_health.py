@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -129,9 +130,150 @@ def test_progress_sync_check_uses_file_mtime(tmp_path):
 
 
 def test_default_checks_cover_scheduled_jobs():
-    names = [c.name for c in health.default_freshness_checks("/m")]
-    assert names[:2] == ["jgi_converter", "egsb_converter"] and "untargeted_pipeline" in names
-    assert "/m/untargeted_logs/lims_update_scron.log" in health.default_scron_logs("/m")
+    checks = health.default_freshness_checks("/m")
+    names = [c.name for c in checks]
+    assert {"jgi_converter", "egsb_converter", "untargeted_pipeline"} <= set(names)
+    assert [c.rsync_module for c in checks if c.rsync_module] == ["jgi", "egsb"]
+    logs = health.default_scron_logs("/m")
+    assert "/m/untargeted_logs/lims_update_scron.log" in logs
+    assert "/m/rsyncd/logs/rsyncd.dtn04.nersc.gov.log" in logs
+    assert health.default_extra_patterns("/m") == {"/m/deploy_logs/update_prod.log": {"ERROR:": "deploy failed"}}
+
+
+# ---------------------------------------------------------------------------
+# Transfer from metabo-dtn (the dtn04 rsync daemon's log)
+# ---------------------------------------------------------------------------
+
+
+def _rsyncd(path: Path, *entries: tuple[float, int, str]) -> None:
+    with open(path, "a") as fh:
+        for epoch, pid, text in entries:
+            fh.write(f"{datetime.fromtimestamp(epoch):%Y/%m/%d %H:%M:%S} [{pid}] {text}\n")
+
+
+def _session(start: float, pid: int, module: str, ok: bool = True) -> list[tuple[float, int, str]]:
+    end = ("sent 17 bytes  received 5218464 bytes  total size 7312099538801" if ok
+           else "rsync error: received SIGINT, SIGTERM, or SIGHUP (code 20) at io.c(586) [receiver=3.2.7]")
+    return [(start, pid, "connect from metabo-dtn.jgi.lbl.gov (128.3.96.195)"),
+            (start, pid, f"rsync to {module}/ from msdata@metabo-dtn.jgi.lbl.gov (128.3.96.195)"),
+            (start, pid, "receiving file list"), (start + 40, pid, end)]
+
+
+def test_line_time_reads_both_timestamp_formats():
+    assert health.line_time(f"{_stamp(NOW)} | metatlas2 | INFO | x") == NOW
+    assert health.line_time(f"{datetime.fromtimestamp(NOW):%Y/%m/%d %H:%M:%S} [12] x") == NOW
+    assert health.line_time("rsync error: no timestamp") is None
+
+
+def test_last_rsync_transfer_counts_only_successful_sessions_per_module(tmp_path):
+    log = tmp_path / "rsyncd.log"
+    t = NOW - 3600
+    _rsyncd(log, *_session(t, 100, "jgi"), *_session(t, 101, "egsb"),
+            *_session(t + 300, 102, "jgi", ok=False),       # killed: not a transfer
+            *_session(t + 600, 103, "jgi", ok=False),       # failed jgi session ...
+            *_session(t + 900, 103, "egsb"),                # ... whose pid an egsb session reuses
+            (t + 1000, 7, "sent 0 bytes  received 0 bytes  total size 0"))  # the daemon itself exiting
+    assert health.last_rsync_transfer_time(str(log), "jgi") == t + 40
+    assert health.last_rsync_transfer_time(str(log), "egsb") == t + 940
+    assert health.last_rsync_transfer_time(str(log), "other") is None
+
+
+def test_transfer_check_alerts_when_no_session_succeeds_for_2_hours(tmp_path):
+    log = tmp_path / "rsyncd.log"
+    _rsyncd(log, *_session(NOW - 3 * 3600, 100, "jgi"), *_session(NOW - 600, 101, "egsb"),
+            *_session(NOW - 300, 102, "jgi", ok=False))
+    checks = [c for c in health.default_freshness_checks(str(tmp_path)) if c.rsync_module]
+    checks = [health.FreshnessCheck(c.name, str(log), c.max_age_hours, rsync_module=c.rsync_module)
+              for c in checks]
+    problems = health.check_freshness(checks, NOW)
+    assert list(problems) == ["stale:transfer_jgi (metabo-dtn -> dtn04)"]
+    assert "last ran 3.0 h ago" in problems["stale:transfer_jgi (metabo-dtn -> dtn04)"]
+    missing = health.FreshnessCheck("t", str(tmp_path / "none.log"), 2, rsync_module="jgi")
+    assert "no successful session found" in health.check_freshness([missing], NOW)["stale:t"]
+
+
+# ---------------------------------------------------------------------------
+# update_prod.sh (deploy) failures
+# ---------------------------------------------------------------------------
+
+
+def test_update_prod_error_lines_alert_only_for_the_deploy_log(tmp_path):
+    checks, scron, recipients = _setup(tmp_path)
+    deploy_log = tmp_path / "deploy_logs" / "update_prod.log"
+    deploy_log.parent.mkdir()
+    deploy_log.write_text("")
+    extra = {str(deploy_log): {"ERROR:": "deploy failed"}}
+    mailer = Mailer()
+
+    def run(now):
+        return health.run_health_check(str(tmp_path / "state"), str(recipients), checks,
+                                       [str(scron), str(deploy_log)], now=now, mailer=mailer,
+                                       disabled_check=lambda: {}, extra_patterns=extra)
+
+    run(NOW)  # first sight: offsets recorded
+    with open(deploy_log, "a") as fh:
+        fh.write(f"{_stamp(NOW)} ERROR: could not pull ghcr.io/biorack/metatlas2:latest. Not updating the checkout.\n")
+    with open(scron, "a") as fh:
+        fh.write("2026-12-21 12:00:00 ERROR: not a deploy log, not reported\n")
+    run(NOW + 60)
+    [(_, body, _)] = mailer.sent
+    assert "1 new 'deploy failed' line(s)" in body and "could not pull" in body
+    assert "not a deploy log" not in body
+
+
+def _waiting(path: Path, sha: str, start: float, end: float) -> None:
+    with open(path, "a") as fh:
+        t = start
+        while t <= end:
+            fh.write(f"{_stamp(t)} Image ghcr.io/biorack/metatlas2:sha-{sha} is not available yet "
+                     "(CI still building?). Will retry.\n")
+            t += 600
+
+
+def test_deploy_waiting_for_an_image_over_the_limit_is_a_problem(tmp_path):
+    log = tmp_path / "update_prod.log"
+    log.write_text(f"{_stamp(NOW - 5 * 3600)} Deployed 8ac577a (Merge pull request #132); was 354ae3f.\n")
+    _waiting(log, "99ca3ae", NOW - 3 * 3600, NOW)
+    [(key, msg)] = health.check_deploy_waiting(str(log), NOW, 2).items()
+    assert key == "stale:update_prod" and "waited 3.0 h" in msg and "sha-99ca3ae" in msg
+    assert health.check_deploy_waiting(str(log), NOW, 4) == {}
+
+
+def test_deploy_waiting_resets_on_deploy_or_a_newer_commit(tmp_path):
+    log = tmp_path / "update_prod.log"
+    _waiting(log, "aaaaaaa", NOW - 5 * 3600, NOW - 4 * 3600)
+    with open(log, "a") as fh:
+        fh.write(f"{_stamp(NOW - 4 * 3600 + 60)} Deployed aaaaaaa (x); was 1234567.\n")
+    assert health.check_deploy_waiting(str(log), NOW, 2) == {}
+    _waiting(log, "bbbbbbb", NOW - 3 * 3600, NOW - 2.5 * 3600)  # CI failed for bbbbbbb ...
+    _waiting(log, "ccccccc", NOW - 1800, NOW)                    # ... and a newer merge is building
+    assert health.check_deploy_waiting(str(log), NOW, 2) == {}
+    assert health.check_deploy_waiting(str(tmp_path / "missing.log"), NOW, 2) == {}
+
+
+def test_stuck_deploy_is_emailed(tmp_path):
+    checks, scron, recipients = _setup(tmp_path)
+    log = tmp_path / "update_prod.log"
+    _waiting(log, "99ca3ae", NOW - 3 * 3600, NOW)
+    mailer = Mailer()
+    _run(tmp_path, checks, scron, recipients, mailer, deploy_log=str(log))
+    [(subject, body, _)] = mailer.sent
+    assert subject == "metatlas2 ingest health: 1 problem(s)" and "update_prod: has waited" in body
+
+
+def test_shell_wrapper_ignores_code_in_the_working_directory(tmp_path):
+    """Run from inside another checkout, the wrapper still imports its own metatlas2."""
+    shadow = tmp_path / "cwd" / "metatlas2" / "ingest"
+    shadow.mkdir(parents=True)
+    (shadow.parent / "__init__.py").write_text("")
+    (shadow / "__init__.py").write_text("")
+    (shadow / "health.py").write_text('print("SHADOWED")\n')
+    env = {**os.environ, "METATLAS2_HOST_PYTHON": sys.executable}  # PYTHONSAFEPATH needs Python 3.11+
+    res = subprocess.run(
+        [str(REPO / "scripts" / "ingest" / "check_ingest_health.sh"), "--dry_run",
+         "--m2650_dir", str(tmp_path), "--state_dir", str(tmp_path / "state")],
+        capture_output=True, text=True, env=env, cwd=tmp_path / "cwd", check=False)
+    assert "SHADOWED" not in res.stdout and "PROBLEM jgi_converter" in res.stdout
 
 
 def test_shell_wrapper_runs_module_on_host_python(tmp_path):

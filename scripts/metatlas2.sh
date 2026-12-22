@@ -417,6 +417,9 @@ if [[ "${RUNTIME}" == "shifter" ]]; then
         "--env=HOME=${HOME}"
         "--env=JUPYTERHUB_SERVICE_PREFIX=${JUPYTERHUB_SERVICE_PREFIX:-/}"
         "--env=PYTHONPATH=${PYTHONPATH_VALUE}"
+        # Shifter keeps your working directory, and python -m puts it first on sys.path: run from
+        # inside a checkout, its metatlas2/ would shadow the image's (or the --dev repo's) code.
+        "--env=PYTHONSAFEPATH=1"
     )
     # Progress-tracking overrides (see docs/progress_tracking.md), passed on only when set.
     for _var in METATLAS2_PROGRESS METATLAS2_PROGRESS_DIR METATLAS2_PROGRESS_SHEET_ID; do
@@ -503,6 +506,7 @@ else
             "-e" "HOME=${HOME}"
             "-e" "USER=${USER:-$(id -un)}"
             "-e" "PYTHONPATH=${PYTHONPATH_VALUE}"
+            "-e" "PYTHONSAFEPATH=1"
             "-e" "NUMBA_CACHE_DIR=${METATLAS_DATA_DIR}/.numba_cache"
             "-e" "MPLCONFIGDIR=${METATLAS_DATA_DIR}/.matplotlib_cache"
             "-v" "${METATLAS_DATA_DIR}:${METATLAS_DATA_DIR}"
@@ -530,6 +534,7 @@ else
         _ctr_env METATLAS_DATA_DIR "${METATLAS_DATA_DIR}"
         _ctr_env USER "${USER:-$(id -un)}"
         _ctr_env PYTHONPATH "${PYTHONPATH_VALUE}"
+        _ctr_env PYTHONSAFEPATH 1  # the working directory is mounted: never import code from it
         _ctr_env NUMBA_CACHE_DIR "${METATLAS_DATA_DIR}/.numba_cache"
         _ctr_env MPLCONFIGDIR "${METATLAS_DATA_DIR}/.matplotlib_cache"
         _ctr_env LANG "C.UTF-8"
@@ -763,7 +768,8 @@ case "${SUBCOMMAND}" in
         [[ "${RUNTIME}" == "shifter" ]] || die "Error: 'convert-raw' is only supported on NERSC/Shifter systems."
         HOST_PY="${METATLAS2_HOST_PYTHON:-/usr/bin/python3.11}"
         [[ -x "${HOST_PY}" ]] || die "Error: host Python not found: ${HOST_PY} (set METATLAS2_HOST_PYTHON)."
-        PYTHONPATH="${REPO_DIR}" \
+        # PYTHONSAFEPATH: import from REPO_DIR only, never from the caller's working directory.
+        PYTHONPATH="${REPO_DIR}" PYTHONSAFEPATH=1 \
         METATLAS2_IMAGE="docker:${IMAGE_FULL}" \
         METATLAS2_CONTAINER_PYTHONPATH="${PYTHONPATH_VALUE}" \
             exec "${HOST_PY}" -m metatlas2.ingest.run_file_conversion ${SUB_ARGS[@]+"${SUB_ARGS[@]}"}

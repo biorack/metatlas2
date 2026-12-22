@@ -34,13 +34,14 @@ def _make_env(tmp_path: Path, runtime: str) -> tuple[dict[str, str], Path, Path]
 
     log = tmp_path / "runtime_args.txt"
     stub = '#!/bin/bash\nprintf "%s\\n" "$@" >> "$RUNTIME_ARGS_FILE"\n'
-    if runtime == "docker":
-        (bin_dir / "docker").write_text(stub, encoding="utf-8")
-        (bin_dir / "docker").chmod(0o755)
+    if runtime in ("docker", "shifter"):
+        (bin_dir / runtime).write_text(stub, encoding="utf-8")
+        (bin_dir / runtime).chmod(0o755)
     else:
         # 'pull' must create the output file; registry lookups are answered by a curl stub.
         (bin_dir / "apptainer").write_text(
-            stub + 'if [[ "$1" == pull ]]; then touch "$3"; fi\n', encoding="utf-8"
+            stub + 'echo "ENV PYTHONSAFEPATH=${APPTAINERENV_PYTHONSAFEPATH:-}" >> "$RUNTIME_ARGS_FILE"\n'
+            'if [[ "$1" == pull ]]; then touch "$3"; fi\n', encoding="utf-8"
         )
         (bin_dir / "apptainer").chmod(0o755)
         (bin_dir / "curl").write_text(
@@ -128,6 +129,21 @@ def test_apptainer_runs_python_in_cached_image(tmp_path: Path) -> None:
     log.unlink()
     assert _run(env, "get-atlases", "query").returncode == 0
     assert "pull" not in log.read_text(encoding="utf-8").splitlines()
+
+
+@pytest.mark.parametrize("runtime, expected", [
+    ("shifter", "--env=PYTHONSAFEPATH=1"),
+    ("docker", "PYTHONSAFEPATH=1"),
+    ("apptainer", "ENV PYTHONSAFEPATH=1"),
+])
+def test_container_python_never_imports_from_the_working_directory(tmp_path: Path, runtime: str,
+                                                                   expected: str) -> None:
+    """python -m puts the working directory first on sys.path: run from inside a checkout, its
+    metatlas2/ would replace the image's code (and the --dev repo's) without --dev."""
+    env, _, log = _make_env(tmp_path, runtime)
+    result = _run(env, "get-atlases", "query", "--polarity", "POS")
+    assert result.returncode == 0, result.stderr
+    assert expected in log.read_text(encoding="utf-8").splitlines()
 
 
 def test_portable_mode_rejects_submit(tmp_path: Path) -> None:

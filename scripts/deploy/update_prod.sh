@@ -13,11 +13,15 @@
 #   3. Pull :latest, which is what metatlas2.sh and the Jupyter kernels run.
 #   4. git merge --ff-only, then log the deployed commit.
 #
+# Every failure is logged as a line starting "ERROR:", and a wait for the image that lasts
+# over 2 hours is reported too: the hourly health check (metatlas2/ingest/health.py) emails both.
+#
 # Usage: update_prod.sh [--dry_run]
 # Env:   METATLAS2_PROD_DIR    (default: the checkout this script is in)
 #        METATLAS2_PROD_BRANCH (default: main)
 #        METATLAS2_IMAGE_REPO  (default: ghcr.io/biorack/metatlas2)
 #        SHIFTERIMG            (default: shifterimg)
+#        METATLAS2_FETCH_RETRY_SECONDS (default: 30) wait before retrying a failed git fetch
 set -euo pipefail
 umask 0027
 
@@ -26,10 +30,13 @@ PROD_DIR="${METATLAS2_PROD_DIR:-$(cd "${SCRIPT_DIR}/../.." && pwd)}"
 BRANCH="${METATLAS2_PROD_BRANCH:-main}"
 IMAGE_REPO="${METATLAS2_IMAGE_REPO:-ghcr.io/biorack/metatlas2}"
 SHIFTERIMG="${SHIFTERIMG:-shifterimg}"
+FETCH_RETRY_SECONDS="${METATLAS2_FETCH_RETRY_SECONDS:-30}"
 DRY_RUN=false
 [[ "${1:-}" == "--dry_run" || "${1:-}" == "--dry-run" ]] && DRY_RUN=true
 
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+# Any command that fails under `set -e` (git, cd, ...) leaves an ERROR line for the health check.
+trap 'log "ERROR: update_prod.sh stopped: \"${BASH_COMMAND}\" failed (exit $?, line ${LINENO})."' ERR
 
 # _pull IMAGE -> success if shifter has IMAGE ready (shifterimg can exit 0 on FAILURE).
 _pull() {
@@ -48,7 +55,8 @@ if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
     exit 1
 fi
 current="$(git rev-parse HEAD)"
-git fetch --quiet origin "${BRANCH}"
+# One retry, so a brief GitHub or network hiccup doesn't raise an alert.
+git fetch --quiet origin "${BRANCH}" 2>/dev/null || { sleep "${FETCH_RETRY_SECONDS}"; git fetch --quiet origin "${BRANCH}"; }
 target="$(git rev-parse FETCH_HEAD)"
 [[ "${current}" == "${target}" ]] && exit 0
 
