@@ -1,21 +1,21 @@
 # Untargeted Workflow
 
-The untargeted pipeline turns new LC-MS/MS projects into feature tables, molecular networks and a zip archive on Google Drive. It does this without any per-project input:
+The untargeted pipeline turns new LC-MS/MS projects into feature tables, molecular networks and a zip archive on Google Drive, without any per-project input:
 
-1. Find new projects in LIMS.
+1. Find new projects in `raw_data`.
 2. Run MZmine feature finding on Slurm.
 3. Run Feature-Based Molecular Networking (FBMN) and Everything Bagel on GNPS2, and follow both to completion.
 4. Download the results.
 5. Zip and upload.
 
-It is a port of the legacy `metatlas/untargeted` scripts, which lived in `/global/common/software/m2650/metatlas-repo/metatlas/untargeted/`. Output files, LIMS columns and status values are unchanged, so the new pipeline can take over the same LIMS list and directories. [Differences from the legacy pipeline](#differences-from-the-legacy-pipeline) lists everything that changed.
+Project state lives in the LIMS list `untargeted_tasks`; outputs go to `/global/cfs/cdirs/metatlas/projects/untargeted_tasks/`.
 
 ---
 
 ## Running it
 
 ```bash
-# Normal scheduled run (all steps)
+# Normal run (all steps)
 metatlas2.sh untargeted run
 
 # Read-only rehearsal: reads LIMS/GNPS2/disk, changes nothing
@@ -23,6 +23,9 @@ metatlas2.sh untargeted run --dry_run --log_to_stdout
 
 # Re-run specific projects (bypasses status filters)
 metatlas2.sh untargeted run --direct_input PROJ_A,PROJ_B --skip_steps Sync
+
+# Preview what Step 1 builds for a project, even one already tracked (read-only)
+metatlas2.sh untargeted run --dry_run --log_to_stdout --direct_input PROJ_A --force_reprocess --skip_steps MZmine_Status,MZmine_Submit,FBMN_Status,EB_Status,FBMN_Submit,FBMN_Download,Zip_and_Upload
 
 # Project status table (used by the weekly email)
 metatlas2.sh untargeted status --print_recent 50
@@ -34,32 +37,22 @@ metatlas2.sh untargeted mirror-raw --direct_input PROJ_A --mode soft     # or --
 metatlas2.sh untargeted write-config my_untargeted.yaml
 ```
 
-`metatlas2.sh untargeted …` runs `python -m metatlas2.untargeted.run_untargeted_pipeline …` in the metatlas2 container. Without the wrapper, for example from the repo venv on a login node, run that same module command. Off NERSC (Docker or Apptainer), `--config FILE` and `write-config FILE` take a file name in `$METATLAS_DATA_DIR/configs/` rather than a path (see [portable_mode.md](portable_mode.md#config-files-are-passed-by-name)). When there is no queue file and `sbatch` is on `PATH`, MZmine jobs are submitted directly.
+`metatlas2.sh untargeted …` runs `python -m metatlas2.untargeted.run_untargeted_pipeline …` in the metatlas2 container; from the repo venv, run that module directly. Off NERSC (Docker or Apptainer), `--config FILE` and `write-config FILE` take a file name in `$METATLAS_DATA_DIR/configs/` rather than a path (see [portable_mode.md](portable_mode.md#config-files-are-passed-by-name)). When there is no queue file and `sbatch` is on `PATH`, MZmine jobs are submitted directly.
 
-### Scheduling (scrontab)
+Steps 3 and 6 never resubmit a polarity that is `04 running`, unless you pass `--direct_input` together with `--overwrite_mzmine`. Without `--dry_run`, `--force_reprocess` deletes the project's task directories and inserts a second `untargeted_tasks` row for it.
 
-`msdata` runs the pipeline every 2 hours from the production clone; the entries are in [`scripts/deploy/msdata.scrontab`](../scripts/deploy/msdata.scrontab) (see [raw_data_ingest.md](raw_data_ingest.md#production-deployment)):
+### Scheduling
 
-```bash
-#SCRON --job-name run_untargeted_pipeline
-#SCRON -q cron
-#SCRON -A m2650
-#SCRON -t 02:00:00
-#SCRON -o /global/cfs/cdirs/m2650/untargeted_logs/untargeted_pipeline_scron.log
-#SCRON --open-mode=append
-45 */2 * * * METATLAS_DATA_DIR=/global/cfs/cdirs/metatlas /global/common/software/m2650/metatlas2/scripts/metatlas2.sh untargeted run --config /global/common/software/m2650/metatlas2/configs/untargeted/untargeted_pipeline.yaml
-```
+`msdata` runs `metatlas2.sh untargeted run --config /global/common/software/m2650/metatlas2/configs/untargeted/untargeted_pipeline.yaml` at :45 every 2 hours (job `run_untargeted_pipeline` in [`scripts/deploy/msdata.scrontab`](../scripts/deploy/msdata.scrontab); see [raw_data_ingest.md](raw_data_ingest.md#scheduled-jobs)). The pipeline logs to `PATHS.log_file` (`/global/cfs/cdirs/m2650/untargeted_logs/untargeted_pipeline.log`); each run starts with `Successfully started run_untargeted_pipeline.py` and ends with `Successfully completed …`, which the health check and the warnings email rely on. The scron `-o` file only gets wrapper output and `sbatch` submissions.
 
-The pipeline writes its own log to `PATHS.log_file`; the scron `-o` file only captures wrapper output and `sbatch` submissions. `metatlas2.sh` requires `METATLAS_DATA_DIR` to be set.
+The email reports are in `scripts/untargeted/`:
 
-The email reports live in `scripts/untargeted/`:
-
-| Script | Legacy schedule | What it does |
+| Script | Schedule | What it does |
 |---|---|---|
 | `email_untargeted_pipeline_errors-warnings.sh <runs>` | daily, `5` | Mails WARNING/ERROR/CRITICAL/Traceback lines from the last N runs |
-| `email_untargeted_project_report.sh <days> <jgi\|eb>` | weekly, `7 jgi` and `7 eb` (from `scripts/ingest/weekly_reports.sh`) | Mails counts of errored / running / completed-and-uploaded projects |
+| `email_untargeted_project_report.sh <days> <jgi\|eb>` | weekly, `7 jgi` and `7 eb` (via `scripts/ingest/weekly_reports.sh`) | Mails counts of errored / running / completed-and-uploaded projects |
 
-Both read their recipients from the same files as before (`/global/cfs/cdirs/metatlas/raw_data/email_untargeted_*`). Set `UNTARGETED_REPORT_SENDER` to give mailx a reply-to address.
+Recipients are read from `/global/cfs/cdirs/metatlas/raw_data/email_untargeted_*`. Set `UNTARGETED_REPORT_SENDER` to give mailx a reply-to address.
 
 ---
 
@@ -71,7 +64,7 @@ Each run executes all steps in order (minus `--skip_steps`). A project normally 
 |---|---|---|
 | 1 | `Sync` | Find new projects in `raw_data`, write MZmine inputs, insert rows into `untargeted_tasks` |
 | 2 | `MZmine_Status` | Finished MZmine jobs become `07 complete`, with feature, control and MS/MS counts and background-filtered tables. Dead jobs become `09 error` |
-| 3 | `MZmine_Submit` | Queue MZmine sbatch jobs (new projects; own errored jobs with retries left) |
+| 3 | `MZmine_Submit` | Queue MZmine sbatch jobs (new projects; errored jobs with retries left) |
 | 4 | `FBMN_Status` | Poll GNPS2 task status pages |
 | 5 | `EB_Status` | Poll Everything Bagel tasks that have no final status yet. DONE or FAILED is written to `_gnps2-eb-status.txt` and the [progress tracker](progress_tracking.md), not to LIMS |
 | 6 | `FBMN_Submit` | Mirror MZmine results and raw mzML to GNPS2 over SFTP, strip the calibrant from the MGF, submit FBMN and Everything Bagel |
@@ -82,30 +75,24 @@ Every step also records its checkpoints as progress events for the "Metabolomics
 
 ### Step 1: which projects are picked up
 
-Step 1 scans `raw_data/<subdir>/<project>/*.mzML` in every subdirectory of `raw_data`, skipping projects already in `untargeted_tasks`. For each file it uses the same fields as LIMS `lcmsrun_plus`: polarity from name field 9, sample group from field 12, and the mzML modification time. On production the scan takes about 4 s for the ~700 untracked projects, and the whole Step 1 about 6 s and 140 MB. Reading `lcmsrun_plus` (459,000 rows) took about 44 s and 1.4 GB.
+Step 1 scans `raw_data/<subdir>/<project>/*.mzML` in every subdirectory of `raw_data`, skipping projects already in `untargeted_tasks`. It reads polarity from file-name field 9, sample group from field 12, and the mzML modification time. The log shows the scan as `Scanned … untracked project(s) with … mzML file(s)`; it takes from a few seconds to about a minute, depending on file-system caching.
 
-A raw-data directory becomes a task when all of these hold:
+A project directory becomes a task when all of these hold:
 
 - it has `POS`/`NEG` mzML files;
 - it is not already in `untargeted_tasks`;
 - its newest mzML file is more than 3 hours old;
-- in the converted subdirectories (`converted_subdirs`, default `jgi` and `egsb`), every `.raw` file has its `.h5` or `.failed`, so conversion is finished. The `.h5` is renamed into place last, so a conversion in progress counts as unfinished. Projects that are waiting are listed in the log as `Skipping projects whose raw file conversion is not finished`;
+- in `converted_subdirs` (default `jgi` and `egsb`), every `.raw` has its `.h5` or `.failed`, so conversion is finished. The log lists projects still waiting under `Skipping projects whose raw file conversion is not finished`;
 - at least one file name contains `MS2`/`MSMS` but not `_MS1_`;
-- there is no opt-out file (`NO_UNTARGETED.TXT` or `nountargeted.txt`, any case) in the raw-data directory. The legacy pipeline only checked `nountargeted.txt`, but the data transfer only copies `NO_UNTARGETED.TXT`, so the opt-out never took effect before.
+- there is no opt-out file (`NO_UNTARGETED.TXT` or `nountargeted.txt`, any case) in the directory.
 
 Configuration (`PROJECT_SELECTION`):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `discovery_source` | `disk` | `disk` scans `raw_data`. `lims` reads LIMS `lcmsrun_plus` as before; it is kept as a fallback for one release (`--discovery_source lims` for one run). The LIMS file sync only runs nightly, so `lims` finds new projects up to a day later |
+| `discovery_source` | `disk` | `disk` scans `raw_data`. `lims` reads the LIMS `lcmsrun_plus` view instead, which the nightly LIMS file sync fills, so it finds projects up to a day later (`--discovery_source lims` for one run) |
 | `converted_subdirs` | `[jgi, egsb]` | Subdirectories where every `.raw` must be converted before a project is picked up |
-| `min_file_age_hours` | `3` | Age of the newest mzML |
-
-Before the default changed, a read-only comparison on production (2026-12-21) found the same 2,861 projects both ways, and the same Step 1 inputs for every project not yet processed. With either source, a dry run of Step 1 found no new projects. The differences, all in projects already processed:
-
-- LIMS lists 10 directories that no longer exist (1,598 files).
-- In 7 projects (213 files), LIMS took polarity and sample group from the wrong name fields (for example `QE119` as the polarity); the scan reads them from the file name, as the later steps do.
-- 45 polarity tables differed only in which background group (`ExCtrl`) went into the GNPS `CONTROL` or `CASE` column. Step 1 fills those in order of first appearance, and the order LIMS returned was arbitrary. The scan sorts files by name, so the choice is repeatable.
+| `min_file_age_hours` | `3` | Minimum age of the newest mzML |
 
 The MZmine file list per polarity excludes:
 
@@ -126,7 +113,7 @@ Use `--custom_mzmine_batch_params` (or `MZMINE.custom_batch_params`) to set one 
 Everything Bagel (EB) is tracked by status only: its results are not downloaded, a failed task is not resubmitted, and the zip and upload depend on FBMN alone.
 
 - Step 5 polls every polarity that has a `_gnps2-eb-task.txt` and no final `_gnps2-eb-status.txt` for that task ID.
-- Task files older than `GNPS2.eb_status_max_age_days` (default 30) are not polled, so old projects are left alone.
+- Task files older than `GNPS2.eb_status_max_age_days` (default 30) are not polled.
 - Resubmitting EB (Step 6) deletes the old `_gnps2-eb-status.txt`, so the new task is polled.
 
 ### Status values (LIMS `untargeted_tasks`)
@@ -148,16 +135,28 @@ Everything lives in `{output_dir}/{project}_{positive|negative}/`, with names pr
 | Suffix | Written by |
 |---|---|
 | `_metadata.tab`, `_batch-params.xml`, `_filelist.txt`, `_mzmine-sbatch.sbatch`, `_mzmine.sh` | Step 1 |
-| `_mzmine-queued.txt` *(new)* | Step 3. One epoch per queueing; also counts retries |
-| `_mzmine-job-id.txt` | Host wrapper after `sbatch`. Format `{prefix}={jobid}`, as before |
-| `_mzmine-status.txt` *(new)* | The sbatch script: `RUNNING <jobid> <epoch>`, then `DONE <epoch>` or `FAILED <rc> <epoch>` |
+| `_mzmine-queued.txt` | Step 3. One epoch per queueing; also counts retries |
+| `_mzmine-job-id.txt` | Host wrapper after `sbatch`, as `{prefix}={jobid}` |
+| `_mzmine-status.txt` | The sbatch script: `RUNNING <jobid> <epoch>`, then `DONE <epoch>` or `FAILED <rc> <epoch>` |
 | `-mzmine.out/.err`, `.mgf`, `_quant.csv`, `_peak-height.csv` | MZmine |
 | `_peak-height-filtered-*.csv`, `_peak-height-filtering-summary.csv` | Step 2 |
 | `_gnps2-fbmn-task.txt`, `_gnps2-eb-task.txt` | Step 6 |
-| `_gnps2-eb-status.txt` *(new)* | Step 5: `DONE <epoch> <task_id>` or `FAILED <epoch> <task_id>` |
+| `_gnps2-eb-status.txt` | Step 5: `DONE <epoch> <task_id>` or `FAILED <epoch> <task_id>` |
 | `_gnps2-page-link.txt`, `_gnps2-fbmn-network.graphml`, `_gnps2-fbmn-library-results.tsv` | Step 7 |
 
-The zip is written to `{download_dir}/{project}.zip`. The three new marker files (`_mzmine-queued.txt`, `_mzmine-status.txt`, `_gnps2-eb-status.txt`) are not included in it.
+The zip is written to `{download_dir}/{project}.zip` with Python `zipfile`. The marker files `_mzmine-queued.txt`, `_mzmine-status.txt` and `_gnps2-eb-status.txt` are not included in it.
+
+### Known quirks
+
+These shape existing outputs and are kept on purpose (marked `LEGACY QUIRK` in the code):
+
+- `_metadata.tab` puts the background sample groups in constant columns named `CONTROL`, `CASE` and `ATTRIBUTE_media`, in order of first appearance, whatever they contain. It also lists QC, InjBl and ISTD files that are not in the MZmine file list.
+- In the background filter:
+  - "sample" columns include `row ID`, `row m/z` and `row retention time`;
+  - the first feature is always kept in filtered tables;
+  - empty tables drop the `row ID` header;
+  - JGI projects never get empty tables written.
+- The calibrant filter removes *any* MGF line containing a number within 5 ppm of 202.0777 (positive) or 202.0788 (negative), including header lines.
 
 ---
 
@@ -167,8 +166,8 @@ The zip is written to `{download_dir}/{project}.zip`. The three new marker files
 
 1. In the container, Step 3 sets LIMS to `04 running` and appends `<sbatch>\t<job-id file>\t<prefix>` to a queue file. `metatlas2.sh` creates that file under `~/.metatlas2/untargeted_sbatch_queue/` and passes it with `--sbatch_queue_file`.
 2. After the container exits, the wrapper runs `sbatch --parsable` on the host for each queued job and writes `_mzmine-job-id.txt`. It does this even if the container failed.
-3. MZmine itself runs directly on the compute node from `/global/common/software/m2650/mzmine_parameters`, not in a container. The sbatch script records `RUNNING`/`DONE`/`FAILED` in `_mzmine-status.txt`.
-4. Step 2 decides whether a `04 running` job whose outputs are missing is dead. This replaces `squeue`:
+3. MZmine runs directly on the compute node from `/global/common/software/m2650/mzmine_parameters`, not in a container. The sbatch script records `RUNNING`/`DONE`/`FAILED` in `_mzmine-status.txt`.
+4. Step 2 decides from the markers whether a `04 running` job whose outputs are missing is dead:
 
    | Markers | Verdict |
    |---|---|
@@ -176,9 +175,9 @@ The zip is written to `{download_dir}/{project}.zip`. The three new marker files
    | `RUNNING` for longer than the sbatch time limit plus `status_grace_hours` | Dead (killed) |
    | Queued, but no job-id file after `status_grace_hours` | Dead (`sbatch` never ran) |
    | Job-id file but no `RUNNING` after `max_pending_hours` | Dead |
-   | Job submitted by the legacy pipeline (job-id file only) | Dead once the file is older than `max_pending_hours` |
+   | Job-id file only (no queue or status marker) | Dead once the file is older than `max_pending_hours` |
 
-5. When Step 3 is automatic (no `--direct_input`), it resubmits `09 error` jobs with `retry_time` (6 h) up to `max_retries` times. It only does this for jobs that have a `_mzmine-queued.txt` marker. Projects that errored under the legacy pipeline still need `--direct_input`, so switching pipelines does not trigger a wave of resubmissions.
+5. When Step 3 is automatic (no `--direct_input`), it resubmits `09 error` jobs after `retry_time` (6 h), up to `max_retries` times, for jobs that have a `_mzmine-queued.txt` marker. Other errored projects need `--direct_input`.
 
 ---
 
@@ -190,15 +189,15 @@ All defaults are built into `metatlas2/untargeted/config.py`. `configs/untargete
 |---|---|
 | `PATHS` | `raw_data_dir`, `output_dir`, `download_dir`, `log_file`, `raw_data_subdir`, `fallback_raw_data_subdirs`, `group` |
 | `LIMS` | `server`, `container`, `api_key_file`, `tasks_table`, `files_table` |
-| `PROJECT_SELECTION` | `min_file_age_hours`, `validate_names`, `skip_blank_filter`, `background_designator` |
+| `PROJECT_SELECTION` | `discovery_source`, `converted_subdirs`, `min_file_age_hours`, `validate_names`, `skip_blank_filter`, `background_designator` |
 | `MZMINE` | `executable`, `batch_file_dir`, `template_rules`, `custom_batch_params`, `slurm.*`, `auto_resubmit_errors`, `max_retries`, `status_grace_hours`, `max_pending_hours` |
 | `FILTERING` | `background_ratio`, `zero_value`, HILIC/C18 solvent front/end |
 | `GNPS2` | `username`, `credentials_file`, SFTP host/port, mirroring and Everything Bagel switches, `eb_status_max_age_days`, `calibrant_mz`, `fbmn_params`, `everything_bagel_params` |
 | `GDRIVE` | `upload`, `remote`, `add_documentation`, `doc_name`, `abridged_filenames`, `min_features` |
 
-CLI flags override the config. The legacy flag names still work, for example `--background_ratio`, `--no_gdrive_upload`, `--skip_mirror_raw_data` and `--overwrite_fbmn`. Run `metatlas2.sh untargeted run --help` for the full list.
+CLI flags override the config; `metatlas2.sh untargeted run --help` lists them.
 
-Credentials stay in their existing files and are only referenced by path:
+Credentials are read from:
 
 | Credential | Location |
 |---|---|
@@ -210,7 +209,7 @@ Credentials stay in their existing files and are only referenced by path:
 
 `--dry_run` is strictly read-only. It reads LIMS, the filesystem and the GNPS2 status pages. It does **not**:
 
-- write to LIMS;
+- write to LIMS or record progress events;
 - queue or submit Slurm jobs;
 - mirror files to or submit jobs on GNPS2;
 - modify MGF files;
@@ -218,67 +217,6 @@ Credentials stay in their existing files and are only referenced by path:
 - create project directories.
 
 Everything it would have done is logged with a `[dry-run]` prefix, so it is safe to point at production paths.
-
----
-
-## Differences from the legacy pipeline
-
-**Bug fixes**
-
-- Errored MZmine jobs are resubmitted automatically. Legacy Step 3 only looked at projects created by Step 1 in the same run. The fix is limited by the retry cap and only applies to jobs queued by this pipeline.
-- `12 not relevant` changes made in the error branches of Steps 3 and 6 are now written to LIMS. The legacy code set them in memory only.
-- `status --update_lims_table` works (it crashed with a TypeError) and is a real flag. It was `type=bool`, so any value counted as True.
-- A missing task ID in a GNPS2 response is logged instead of raising `KeyError`.
-
-**Behaviour changes**
-
-- Slurm is handled by the host-side queue and the marker files described [above](#how-slurm-works-from-the-container), instead of `squeue`.
-- A failing step no longer aborts the rest of the run.
-- A dry-run mode exists.
-- Steps 3 and 6 never resubmit a polarity that is `04 running`, unless you pass `--direct_input` together with `--overwrite_mzmine`.
-- `--project_tag` and `--fps_files_only` were dropped. Use separate configs and `--custom_mzmine_batch_params` instead.
-- Zips are built with Python `zipfile` (deflate-compressed) instead of `zip -rj`. The abridged rename happens in memory instead of in `/tmp`.
-- The log format is the metatlas2 one (`time | logger | LEVEL | message`). The "Successfully started/completed" markers that the email script relies on are unchanged.
-- Group ownership failures are logged at INFO, as before.
-- The email sender address is no longer hardcoded.
-- Everything Bagel tasks are polled (Step 5, `EB_Status`). Their results are still not downloaded.
-- Each step records progress events for the "Metabolomics_Tracking" sheet ([progress_tracking.md](progress_tracking.md)).
-
-**Legacy quirks kept on purpose**
-
-These are marked `LEGACY QUIRK` in the code. They shape existing outputs, so they are left for a deliberate decision:
-
-- `_metadata.tab` puts the background sample groups in constant columns named `CONTROL`, `CASE` and `ATTRIBUTE_media`, whatever they contain. It also lists QC, InjBl and ISTD files that are not in the MZmine file list.
-- In the background filter:
-  - "sample" columns include `row ID`, `row m/z` and `row retention time`;
-  - the first feature is always kept in filtered tables;
-  - empty tables drop the `row ID` header;
-  - JGI projects never get empty tables written.
-- The calibrant filter removes *any* MGF line containing a number within 5 ppm of 202.0777 (positive) or 202.0788 (negative), including header lines.
-- Everything Bagel results are not downloaded or included in the zip.
-
-### Verified parity
-
-These checks were run on real production data:
-
-| Check | Data | Result |
-|---|---|---|
-| Background filtering and counts, new vs. legacy function | One EB HILIC project (all 6 tables) and one JGI C18 project (zero replacement) | Byte-identical to the legacy function and to the files in production; about 5x faster |
-| Step 1 inputs | Real `lcmsrun_plus` rows for the same two projects | `_batch-params.xml` byte-identical; `_metadata.tab` and `_filelist.txt` same contents, rows in a different order |
-| Full `--dry_run` | Production LIMS and directories | Completed with no warnings; nothing on disk changed |
-
----
-
-## Migration checklist
-
-The legacy scrontab jobs keep running until they are switched off. Don't run both pipelines against the same LIMS list at the same time.
-
-1. Build and pull an image that contains this code. The image needs the new `labkey` and `paramiko` dependencies, so `--dev` with an older image is not enough.
-2. As `msdata`, run `metatlas2.sh untargeted run --dry_run --log_to_stdout` and `metatlas2.sh untargeted status`. Check that the LabKey key, GNPS2 credentials and the `ben_lbl_gdrive` rclone remote are all accessible.
-3. Optionally, rehearse against a copy of the LIMS list: `LIMS.tasks_table` in a config, or `--lims_tasks_table`.
-4. Comment out the legacy `run_untargeted_pipeline` scron entry and add the new one.
-5. Point the email scron entries at `scripts/untargeted/`.
-6. The raw-file converter feeds this pipeline (the mzML files; `metatlas2.sh convert-raw`). Step 1 finds projects on disk, so it no longer depends on the LIMS file sync (`metatlas2.sh lims-sync`), which now runs nightly; see [raw_data_ingest.md](raw_data_ingest.md).
 
 ---
 
@@ -291,7 +229,7 @@ The legacy scrontab jobs keep running until they are switched off. Don't run bot
 | `untargeted/context.py` | `RunContext`: config, LIMS backend, flags, clock |
 | `untargeted/status.py` | `TaskStatus`, `PolarityTask` (file layout), LIMS dataframe filters |
 | `untargeted/lims.py` | `LimsClient` (lazy LabKey) and `InMemoryLims` (tests) |
-| `untargeted/project_setup.py` | Step 1 |
+| `untargeted/project_setup.py` | Step 1 (`scan_project_mzmls` is the disk scan) |
 | `untargeted/mzmine.py` | Templates, sbatch, job markers, Steps 2–3 |
 | `untargeted/feature_filtering.py` | Counts and background-filtered peak-height tables |
 | `untargeted/gnps2.py` | `Gnps2Client` (HTTP + SFTP), FBMN/EB parameters, MGF helpers |
@@ -300,8 +238,4 @@ The legacy scrontab jobs keep running until they are switched off. Don't run bot
 | `untargeted/pipeline.py` | Step orchestration and log markers |
 | `untargeted/status_report.py` | Status table for `status` and the email scripts |
 
-Reused metatlas2 code:
-
-- `file_and_project_format.get_name_field` / `validate_file_name_minimal` / `parent_dir_num_fields`. These replace the legacy `validate_filenames`.
-- `gdrive_upload._rclone_copy` / `rclone_list` / `rclone_run`.
-- `logging_config`.
+Shared metatlas2 code it uses: `file_and_project_format` (`get_name_field`, `validate_file_name_minimal`, `parent_dir_num_fields`), `gdrive_upload` (`_rclone_copy`, `rclone_list`, `rclone_run`) and `logging_config`.

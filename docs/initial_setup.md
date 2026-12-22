@@ -22,7 +22,7 @@ echo 'export PATH="/global/common/software/m2650/metatlas2/scripts:${PATH}"' >> 
 source ~/.bashrc
 ```
 
-`/global/common/software/m2650/metatlas2` is the production clone: msdata keeps it on `main`, in step with the `latest` image (see [raw_data_ingest.md](raw_data_ingest.md#production-deployment)). If your `~/.bashrc` still puts `/global/cfs/cdirs/metatlas/tools/metatlas2/scripts` on `PATH`, replace it: that is a development checkout, and its branch changes.
+`/global/common/software/m2650/metatlas2` is the production clone, which always matches `main` and the `latest` image ([raw_data_ingest.md](raw_data_ingest.md#production-deployment)). Don't put the development checkout `/global/cfs/cdirs/metatlas/tools/metatlas2` on `PATH`: its branch changes.
 
 ### 2. Install Jupyter kernel specs
 
@@ -55,27 +55,13 @@ You can now run any metatlas2 workflow. See the relevant doc for each command:
 
 ---
 
-## Administrator setup (shared installation)
+## Shared installation
 
-Note: STOP HERE if you are not the owner of the metatlas2 GitHub repository.
+| Path | Owner | What |
+|---|---|---|
+| `/global/common/software/m2650/metatlas2` | `msdata` | Production clone. Kept on `main`, together with the image, by the `update_prod` scron job; never edit it in place ([raw_data_ingest.md](raw_data_ingest.md#production-deployment)) |
+| `/global/cfs/cdirs/metatlas/tools/metatlas2` | shared | Development checkout for `metatlas2.sh --dev` and the `metatlas2-dev` kernel. Nothing scheduled runs from it. Its directories are setgid on group `metatlas`, so files that `git` rewrites stay readable to the group; keep them that way (`find … -type d -exec chmod g+s {} +`) |
 
-Run these steps once on behalf of all analysts. The container image (`ghcr.io/biorack/metatlas2`) is public, so pulling it needs no registry login.
-
-### 1. Production clone
-
-msdata owns the production clone and its schedule. Follow [raw_data_ingest.md](raw_data_ingest.md#production-deployment): it creates `/global/common/software/m2650/metatlas2`, pulls the image and installs `scripts/deploy/msdata.scrontab`, whose `update_prod` job keeps the clone and the image on `main` (it replaces the old `pull_latest.sh` cron job).
-
-### 2. Shared development checkout
-
-`/global/cfs/cdirs/metatlas/tools/metatlas2` is the shared development checkout used by the `metatlas2-dev` kernel. Nothing scheduled runs from it. Keep its directories setgid on the shared group, so files that `git` rewrites stay readable to the group:
-
-```bash
-git clone https://github.com/biorack/metatlas2.git /global/cfs/cdirs/metatlas/tools/metatlas2
-chgrp -R <shared_group> /global/cfs/cdirs/metatlas/tools/metatlas2
-chmod -R g+rX /global/cfs/cdirs/metatlas/tools/metatlas2
-find /global/cfs/cdirs/metatlas/tools/metatlas2 -type d -exec chmod g+s {} +
-```
-
-Once the production clone is on analysts' PATH and the image is in the shifter cache, analysts only need to complete the **New analyst setup** steps above (set env vars, run `install_kernels.sh`) once per account.
+The image (`ghcr.io/biorack/metatlas2`) is public; `scripts/pull_latest.sh` refreshes the shifter cache by hand.
 
 ---

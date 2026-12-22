@@ -1,82 +1,115 @@
-# Raw Data Ingest: File Conversion, LIMS Sync, Archiving
+# Raw Data Ingest
 
-These scheduled jobs turn instrument `.raw` files into data the rest of metatlas2 can use. All Perlmutter schedules are in [`scripts/deploy/msdata.scrontab`](../scripts/deploy/msdata.scrontab) and run from the production clone `/global/common/software/m2650/metatlas2` ([Production deployment](#production-deployment)).
+How an instrument `.raw` file becomes data that the pipelines use, and the scheduled jobs that run it.
 
-| Job | What it does | Runs where | Legacy equivalent |
-|---|---|---|---|
-| `scripts/ingest/file_transfer_sync.sh {jgi\|egsb}` | Pushes `.raw` files from JGI storage to `raw_data` at NERSC | `metabo-dtn` VM (cron) | `~/bin/sync.sh` on the VM |
-| `metatlas2.sh convert-raw convert {jgi\|egsb}` | `.raw` → `.mzML` → `.h5` next to the raw file | Host Python + shifter | `utils/convert_files.sh` → `raw_to_h5.sh` |
-| `metatlas2.sh lims-sync` | Records raw/mzML/h5 files on disk in the LIMS file tables and links them per run | metatlas2 container | `metatlas/io/update_lcmsfiles_in_lims.py` |
-| `scripts/ingest/sync_to_aws.sh {jgi\|egsb}` | Archives `.raw` files to S3 Glacier | Host (`aws` CLI) | `utils/sync_to_aws.sh` |
-| `scripts/ingest/email_*_report.sh` | Weekly conversion and AWS sync emails | Host (`mailx`) | `utils/email_conversion_report.sh`, `email_aws_report.sh` |
-| `scripts/deploy/update_prod.sh` | Keeps the production clone and the image on `main` | Host (`git`, `shifterimg`) | `shifter_pull_metatlas2` (pull every 5 min) |
-| `scripts/ingest/check_ingest_health.sh` | Emails when a job stops running or fails | Host Python | `check_scrontab` (removed earlier) |
-
-The untargeted pipeline ([untargeted_workflow.md](untargeted_workflow.md)) depends on the transfer and the converter: it finds new projects by scanning `raw_data` and reads the mzML files the converter writes. The LIMS file sync keeps the LIMS file tables complete, but nothing in metatlas2 waits for it, so it runs nightly.
+1. **Instrument PC → JGI storage.** `sync_data.ps1` (infrastructure_automation repo) robocopies each instrument's data to `\\storage.jgi.lbl.gov\metabolomics\<dept>`.
+2. **JGI storage → NERSC.** Every 5 minutes, `metabo-dtn` pushes new files to the rsync daemon on dtn04, which writes them to `/global/cfs/cdirs/metatlas/raw_data/<vol>/<project>/` ([Data transfer](#data-transfer)).
+3. **Conversion.** Every 5 minutes, each new `.raw` is converted to `.mzML` and `.h5` next to it ([File conversion](#file-conversion)).
+4. **Untargeted.** Every 2 hours, the untargeted pipeline starts projects whose files are all converted ([untargeted_workflow.md](untargeted_workflow.md#step-1-which-projects-are-picked-up)).
+5. **LIMS.** Nightly, every raw, mzML and h5 file is recorded in the LIMS file tables ([LIMS file sync](#lims-file-sync)).
+6. **Archive.** Hourly, new `.raw` files are archived to S3 Glacier ([S3 archive](#s3-archive)).
 
 ---
 
-## Data transfer (JGI storage → NERSC)
+## Scheduled jobs
 
-How a raw file gets from the instrument to NERSC:
+msdata's Perlmutter jobs are defined in [`scripts/deploy/msdata.scrontab`](../scripts/deploy/msdata.scrontab) and run from the production clone ([Production deployment](#production-deployment)). The cron QOS allows at most 2 CPUs (4 GB) and 24 h per job.
 
-1. **Instrument PC → JGI storage.** `sync_data.ps1` (in the infrastructure_automation repo) runs on each instrument PC and robocopies its data to `\\storage.jgi.lbl.gov\metabolomics\<dept>`.
-2. **JGI storage → NERSC.** `scripts/ingest/file_transfer_sync.sh` runs every 5 minutes on `metabo-dtn.jgi.lbl.gov` as `svc-metabolomics@lbl.gov`. It rsyncs `/net/storage.jgi.lbl.gov/vol_metabolomics/<vol>/` to the rsync daemon on `dtn04.nersc.gov:39653`, which writes into `raw_data/<vol>/`.
+| Job | When | What | Log (under `/global/cfs/cdirs/m2650/`) |
+|---|---|---|---|
+| `update_prod` | every 10 min | Deploy `main` to the production clone | `deploy_logs/update_prod.log` |
+| `ingest_health` | hourly at :50 | [Health check](#health-check) | `ingest_health/health_check.log` |
+| `jgi_converter`, `egsb_converter` | every 5 min | [File conversion](#file-conversion) | `file_converter_logs/<subdir>.log` |
+| `run_untargeted_pipeline` | :45 every 2 h | [Untargeted pipeline](untargeted_workflow.md) | `untargeted_logs/untargeted_pipeline.log` |
+| `status_tracker` | every 15 min | [Progress sheet sync](progress_tracking.md) | `untargeted_logs/progress_sync_scron.out` |
+| `untargeted_lims_update` | 01:30 | [LIMS file sync](#lims-file-sync) | `untargeted_logs/lims_update.log` |
+| `jgi_raw_data_to_s3_glacier`, `egsb_…` | hourly at :15, :05 | [S3 archive](#s3-archive) of recently changed projects | `aws_s3_sync_log/<subdir>.log` |
+| `raw_data_to_s3_glacier_full` | Sat 20:00 | S3 archive of every project | `aws_s3_sync_log/<subdir>.log` |
+| `weekly_reports` | Tue 15:00 | [Report emails](#reports-and-log-rotation) | `ingest_health/weekly_reports.log` |
+| `untargeted_warnings-errors_email_report` | daily 15:00 | Untargeted warnings and errors email | `untargeted_logs/email_untargeted_warnings-errors_email_report.log` |
+| `rotate_logs` | 02:48 | [Log rotation](#reports-and-log-rotation) | `ingest_health/logrotate.log` |
+| `meta_atlas_db_backup` | Fri 00:00 | [meta_atlas MySQL backup](#meta_atlas-mysql-backup) | `/global/cfs/cdirs/metatlas/mysql_backups/mysql_backup.log` |
+| `shifter_pull_metatlas` | 04:00 | Pull the metatlas (v1) image `doejgi/metatlas_shifter:latest` | `jupyter_logs/shifter_pull_perlmutter.log` |
 
-What the transfer sends:
+Each job's scron `-o` file (listed in `msdata.scrontab`) gets only wrapper output and Slurm messages such as time-limit kills; the detailed logs are the ones above.
 
-- **Included:** in each project directory, the `*.raw` files, everything under `*/[Oo]ther/`, and the untargeted opt-out file under either name, in any case (`NO_UNTARGETED.TXT`, `nountargeted.txt`).
-- **Excluded:** everything else, deeper subdirectories, `$RECYCLE.BIN/`, `filechecks/` and `Robo_copy_test/`.
+Two other hosts have crontabs, also kept in `scripts/deploy/`:
 
-This is identical to the old `~/bin/sync.sh`, except that output lines are timestamped without needing `ts`, and the opt-out file is matched under both names in any case (the old script copied only `NO_UNTARGETED.TXT`).
+| Host (account) | Crontab | Jobs |
+|---|---|---|
+| `metabo-dtn.jgi.lbl.gov` (`svc-metabolomics@lbl.gov`) | [`metabo-dtn.crontab`](../scripts/deploy/metabo-dtn.crontab) | `git pull` of `~/metatlas2` (follows `main`), the transfer for `jgi` and `egsb` every 5 min, nightly logrotate |
+| `dtn04.nersc.gov` (`msdata`) | [`dtn04.crontab`](../scripts/deploy/dtn04.crontab) | Start the rsync daemon if it isn't running |
 
-| Log file on the VM | Contents |
+---
+
+## Production deployment
+
+Scheduled jobs and analysts' `PATH` use the production clone `/global/common/software/m2650/metatlas2`. It is owned by `msdata`, group `metatlas`, and always matches `main`. Don't edit it in place; merge to `main` instead.
+
+- `scripts/metatlas2.sh`, the converter orchestrator, the shell scripts and the untargeted config are read from the clone.
+- The Python that `metatlas2.sh` runs comes from the image `ghcr.io/biorack/metatlas2:latest`. CI builds `latest` and `sha-<commit>` on every push to `main`.
+- `update_prod` (every 10 minutes) keeps the two in step:
+  1. `git fetch origin main`; if nothing is new, stop. The log stays empty.
+  2. Pull `sha-<new commit>`; if CI hasn't built it yet, stop and retry next time.
+  3. Pull `latest`, `git merge --ff-only`, and log `Deployed <sha> (<subject>); was <sha>.`
+
+  It refuses to deploy over local edits in the clone or a `main` that isn't a fast-forward (`ERROR:` in the log).
+
+To change a schedule, edit `scripts/deploy/msdata.scrontab` (or a host crontab), merge to `main`, wait for `update_prod.log` to show the deploy, then reinstall as the owning account:
+
+```bash
+scrontab /global/common/software/m2650/metatlas2/scripts/deploy/msdata.scrontab   # Perlmutter, msdata
+crontab /global/common/software/m2650/metatlas2/scripts/deploy/dtn04.crontab      # dtn04, msdata
+```
+
+The development checkout `/global/cfs/cdirs/metatlas/tools/metatlas2` is only for `metatlas2.sh --dev` and the `metatlas2-dev` kernel; nothing scheduled runs from it.
+
+---
+
+## Health check
+
+`scripts/ingest/check_ingest_health.sh` (job `ingest_health`) emails the addresses in `/global/cfs/cdirs/metatlas/raw_data/email_untargeted_errors-warnings` when:
+
+- a job hasn't logged success within its limit:
+
+  | Job | Evidence | Limit |
+  |---|---|---|
+  | `jgi_converter`, `egsb_converter` | `Successfully started file conversion` in `file_converter_logs/<subdir>.log` | 1 h |
+  | LIMS file sync | `Successfully completed LIMS file sync` in `untargeted_logs/lims_update.log` | 26 h |
+  | untargeted pipeline | `Successfully completed run_untargeted_pipeline.py` in `untargeted_logs/untargeted_pipeline.log` | 5 h |
+  | progress sync | modification time of `untargeted_logs/progress_sync_scron.out` | 1 h |
+
+- a scron `-o` log has a new line with `Permission denied`, `DUE TO TIME LIMIT`, `oom_kill` or `command not found` (the logs are listed in `default_scron_logs` in `metatlas2/ingest/health.py`);
+- `scrontab -l` shows a `#DISABLED` entry.
+
+It emails when the set of problems changes, repeats every 24 h while they last (`--repeat_hours`), and sends a "recovered" email when they clear. A healthy run logs `OK: all checked jobs are running`. State is in `/global/cfs/cdirs/m2650/ingest_health/state.json`. If the check itself crashes, the wrapper emails its output.
+
+```bash
+check_ingest_health.sh --dry_run      # print the status; no email, no state change
+# Test the alert email: every job looks stale, mail goes only to you, production state is untouched
+echo you@lbl.gov > /tmp/me.txt
+HEALTH_RECIPIENTS_FILE=/tmp/me.txt check_ingest_health.sh --max_age_hours 0.01 --state_dir /tmp/health_test
+```
+
+---
+
+## Data transfer
+
+`scripts/ingest/file_transfer_sync.sh <jgi|egsb>` runs on `metabo-dtn` every 5 minutes. It rsyncs `/net/storage.jgi.lbl.gov/vol_metabolomics/<vol>/` to the rsync daemon on `dtn04.nersc.gov:39653`, which writes into `raw_data/<vol>/` as `msdata`.
+
+- **Sent:** in each project directory, the `*.raw` files, everything under `*/[Oo]ther/`, and the untargeted opt-out file (`NO_UNTARGETED.TXT` or `nountargeted.txt`, any case).
+- **Not sent:** everything else, deeper subdirectories, `$RECYCLE.BIN/`, `filechecks/` and `Robo_copy_test/`.
+- A lock per volume (`/tmp/msdata.<vol>.lockfile`) stops runs from overlapping.
+
+| Log on metabo-dtn | Contents |
 |---|---|
-| `~/logs/<vol>.log` | rsync's own transfer log |
-| `~/logs/<vol>.error.log` | rsync output and errors |
+| `~/logs/<vol>.log` | rsync's transfer log |
+| `~/logs/<vol>.error.log` | rsync output and errors, timestamped |
+| `~/logs/git_pull.log` | `git pull` errors |
 
-The script uses the same lock file as before (`/tmp/msdata.<vol>.lockfile`), so the old and new entries can't run at the same time during the switch.
+**Receiving end.** On dtn04, `scripts/ingest/rsyncd_start.sh` starts the daemon with `scripts/ingest/rsyncd.dtn04.nersc.gov.conf` (modules `jgi` and `egsb`, user `msdata`, port 39653). The daemon re-reads that config on every connection, so a merged change applies at once. The config's path is fixed when the daemon starts: if it moves, run `pkill -u msdata -f 'rsync --daemon'` on dtn04 and cron restarts it within 5 minutes. The daemon log is `/global/cfs/cdirs/m2650/rsyncd/logs/rsyncd.dtn04.nersc.gov.log`; each push shows up as `connect from metabo-dtn.jgi.lbl.gov`.
 
-To set up the VM, as `svc-metabolomics@lbl.gov`:
-
-```bash
-git clone https://github.com/biorack/metatlas2.git ~/metatlas2      # public repo, no credentials needed
-crontab -e
-```
-
-The crontab is [`scripts/deploy/metabo-dtn.crontab`](../scripts/deploy/metabo-dtn.crontab); install it with `crontab ~/metatlas2/scripts/deploy/metabo-dtn.crontab` (this replaces the whole crontab: compare with `crontab -l` first):
-
-```bash
-*/5 * * * * cd $HOME/metatlas2 && git pull --quiet --ff-only >> $HOME/logs/git_pull.log 2>&1
-*/5 * * * * $HOME/metatlas2/scripts/ingest/file_transfer_sync.sh jgi
-*/5 * * * * $HOME/metatlas2/scripts/ingest/file_transfer_sync.sh egsb
-48 2 * * * /usr/sbin/logrotate --state $HOME/logs/logrotate.status $HOME/logs/logrotate.conf
-```
-
-The clone follows `main`, so the script has to be merged there first. Once the new entries have run cleanly, remove `~/bin/sync.sh` and the unused `~/metatlas` checkout.
-
-**Receiving end (dtn04).** The rsync daemon that receives the transfer runs as `msdata` on `dtn04.nersc.gov`.
-
-| File | Purpose |
-|---|---|
-| `scripts/ingest/rsyncd_start.sh` | Starts the daemon |
-| `scripts/ingest/rsyncd.dtn04.nersc.gov.conf` | Daemon config: modules `jgi` and `egsb` → `raw_data/<vol>`, user `msdata`, port 39653 |
-
-`msdata`'s crontab on dtn04 ([`scripts/deploy/dtn04.crontab`](../scripts/deploy/dtn04.crontab)) restarts the daemon if it isn't running:
-
-```bash
-*/5 * * * * /bin/flock -w 0 /tmp/msdata.rsyncd.lock /global/common/software/m2650/metatlas2/scripts/ingest/rsyncd_start.sh
-```
-
-The daemon re-reads its config on every connection, so a config change takes effect as soon as `update_prod` deploys it from `main`; review it in the pull request. The config path, however, is fixed when the daemon starts. After changing the crontab path, kill the running daemon so cron restarts it from the new location:
-
-```bash
-pkill -u msdata -f 'rsync --daemon'
-```
-
-The daemon log `/global/cfs/cdirs/m2650/rsyncd/logs/rsyncd.dtn04.nersc.gov.log` is rotated nightly by the `rotate_logs` scron job, using `scripts/ingest/logrotate.rsyncd.conf`. The daemon keeps the log open, so rotation uses `copytruncate`.
-
-**Opt-out files.** A project can opt out of the untargeted pipeline with `NO_UNTARGETED.TXT` or `nountargeted.txt`, in any case. The transfer copies both; until December 2026 it copied only `NO_UNTARGETED.TXT`, so a `nountargeted.txt` never reached NERSC. The legacy pipeline only looked for `nountargeted.txt`, so the opt-out never worked: 53 projects in `raw_data` have the file and were processed anyway. metatlas2 now accepts either name in any case. This applies to new projects only.
+**Opt-out.** A project opts out of the untargeted pipeline with `NO_UNTARGETED.TXT` or `nountargeted.txt` (any case) in its directory.
 
 ---
 
@@ -85,69 +118,27 @@ The daemon log `/global/cfs/cdirs/m2650/rsyncd/logs/rsyncd.dtn04.nersc.gov.log` 
 ```bash
 metatlas2.sh convert-raw convert jgi                 # convert everything pending under raw_data/jgi
 metatlas2.sh convert-raw convert egsb --dry_run      # list what would be converted
-metatlas2.sh convert-raw convert jgi --max_workers 4 --log_to_stdout
 metatlas2.sh convert-raw convert-file /path/to/X.raw # one file, ignoring the scan
 ```
 
-### How it runs
-
-ThermoRawFileParser (TRFP) has its own shifter image, and shifter can't be started from inside a container. So the orchestrator (`metatlas2/ingest/conversion.py`) runs on the host. It uses `/usr/bin/python3.11` and only the standard library, so it works for any account (for example `msdata`) without a virtualenv. Override the interpreter with `METATLAS2_HOST_PYTHON`. The code comes from the repository checkout that `metatlas2.sh` lives in.
+A file is converted when `raw_data/<subdir>/<project>/X.raw` exists, exactly two levels deep, with neither `X.h5` nor `X.failed` next to it. To retry a failed file, delete its `.failed`.
 
 For each file:
 
-1. Create `X.progress` (group `metatlas`, mode 640). This file is the per-file log.
+1. Create `X.progress` (group `metatlas`, mode 640), the per-file log.
 2. Validate the file name: at least 16 fields, polarity in field 9.
-3. Run ThermoRawFileParser 1.4.2 through shifter with `-f=1` to write `X.mzML`. The image digest is the same as before.
-4. Write `X.h5` with `python -m metatlas2.ingest.h5_writer`, inside the metatlas2 image (`--image` tag; `--dev` uses the working tree).
-5. On success, delete `X.progress`. On failure, rename it to `X.progress` → `X.failed`. A `.failed` file is never retried. If the h5 step failed, the mzML is moved to the same path under `conversion_failures/`.
+3. Run ThermoRawFileParser 1.4.2 (its own shifter image) to write `X.mzML`.
+4. Write `X.h5` inside the metatlas2 image (`python -m metatlas2.ingest.h5_writer`), as `X.h5.partial` renamed when complete.
+5. Delete `X.progress` on success, or rename it to `X.failed`. A missing or empty mzML also fails the file. If the h5 step fails, the mzML is moved to the same path under `conversion_failures/`.
 
-A file is picked up when `raw_data/<subdir>/<project>/X.raw` exists, exactly two levels deep, and there is neither `X.h5` nor `X.failed`. To retry a failed file, delete its `.failed`.
+How it runs:
 
-### What's the same, what changed
+- The orchestrator (`metatlas2/ingest/conversion.py`) runs on the host with `/usr/bin/python3.11` and the standard library only, because shifter can't be started from inside a container. Override the interpreter with `METATLAS2_HOST_PYTHON`.
+- Files convert in parallel (`--max_workers`, default = CPUs allocated). Under scron that is 2: about 2 files per 38 s.
+- A lock stops two runs on the same subdirectory from overlapping. SIGTERM (for example the scron time limit) cancels running conversions and removes their partial outputs.
+- The `.h5` layout (`format_version=5`, `metatlas_version='0.7'`, plus a `writer` attribute) matches the files already in `raw_data`. The converter doesn't write `LcmsRun` records to the meta_atlas MySQL database.
 
-The `.h5` format and contents are unchanged. This was checked on production files:
-
-- new h5 output equals the legacy `mzml_to_hdf` output table by table and value by value;
-- it also equals the `.h5` files already in `raw_data`;
-- `format_version=5` and `metatlas_version='0.7'` are written as before, plus a new `writer` attribute.
-
-Changes:
-
-- **Speed:**
-  - The TRFP image is pulled once per run, not once per file.
-  - File-name validation runs in-process. The old pipeline started a container per file for this.
-  - The h5 writer handles peaks as numpy arrays and appends them in batches: about 10–35% faster on the same file.
-  - Files run in parallel (`--max_workers`, default = CPUs allocated, at most 8).
-- **Safer:**
-  - `.h5` is written as `X.h5.partial` and renamed when complete, so a killed run can't leave a truncated `.h5` that counts as done.
-  - SIGTERM (for example the scron time limit) cancels running conversions and removes their partial outputs.
-  - A lock file stops two runs on the same subdirectory from overlapping.
-- **Bug fix:** a missing or empty mzML after TRFP now produces `.failed`. The old script exited without it, so the file was retried every 5 minutes forever.
-- **Logs:** the run log (`/global/cfs/cdirs/m2650/file_converter_logs/<subdir>.log`, same file as before) now has:
-  - a scan summary (raw / already converted / previously failed / to convert, per project);
-  - one line per file with stage timings and h5 row counts;
-  - one line per failure with the stage and reason;
-  - a final summary.
-
-  TRFP's verbose output stays in the per-file `.progress`/`.failed` files. Their lines look like `2026-11-23 09:57:09.136131, ERROR, message`, which the conversion email still parses.
-- **No legacy DB record:** the old converter also inserted an `LcmsRun` into the legacy metatlas MySQL database. That is gone.
-
-### Scheduling
-
-From [`scripts/deploy/msdata.scrontab`](../scripts/deploy/msdata.scrontab):
-
-```bash
-#SCRON --job-name jgi_converter
-#SCRON -q cron
-#SCRON -A m2650
-#SCRON -t 06:00:00
-#SCRON -c 2
-#SCRON -o /global/cfs/cdirs/m2650/file_converter_logs/scrontab_jgi.log
-#SCRON --open-mode=append
-*/5 * * * * METATLAS_DATA_DIR=/global/cfs/cdirs/metatlas /global/common/software/m2650/metatlas2/scripts/metatlas2.sh convert-raw convert jgi
-```
-
-`egsb_converter` is the same entry with `egsb`. `-c` sets the number of parallel conversions. The cron QOS allows at most 2 CPUs per job, so a large batch converts at about 2 files per 38 s (147 files ≈ 1 h). The scron `-o` file only gets wrapper output; the detailed log goes to `file_converter_logs/<subdir>.log`, which `scripts/ingest/logrotate.conf` rotates.
+The run log `/global/cfs/cdirs/m2650/file_converter_logs/<subdir>.log` has a scan summary per project, one line per file with stage timings and h5 row counts, one line per failure with the stage and reason, and a final summary. ThermoRawFileParser's own output stays in the `.progress`/`.failed` files.
 
 ---
 
@@ -159,148 +150,53 @@ metatlas2.sh lims-sync --dry_run --log_to_stdout
 metatlas2.sh lims-sync --skip_lcmsrun_links
 ```
 
-Equivalent to `update_lcmsfiles_in_lims.py --update_file_tables True --update_lcmsrun_names True --update_lcmsrun_items True`:
-
-1. **File tables.** Every `*.raw`, `*.mzML` and `*.h5` under `raw_data` that isn't yet in `raw_file` / `mzml_file` / `hdf5_file` is inserted. Each row gets `filename`, `basename`, `file_type`, `timeepoch` (mtime) and `name`.
-   - Matching is case-insensitive, at any depth, and includes directories named `*.raw` (Waters), the same as `find -iname`.
-   - `name` is the path relative to `raw_data` with the extensions `raw`, `mzML`, `h5`, `d`, `tab`, `gz` and `pactolus` removed (case-sensitive).
+1. **File tables.** Every `*.raw`, `*.mzML` and `*.h5` under `raw_data` that isn't yet in `raw_file` / `mzml_file` / `hdf5_file` is inserted, with `filename`, `basename`, `file_type`, `timeepoch` (mtime) and `name`.
+   - Matching is case-insensitive, at any depth, and includes directories named `*.raw` (Waters).
+   - `name` is the path relative to `raw_data` without the extensions `raw`, `mzML`, `h5`, `d`, `tab`, `gz` and `pactolus` (case-sensitive), keeping the order of any other dots.
    - Rows are never deleted.
 2. **lcmsrun names.** Every file `name` without an `lcmsrun` row gets one.
-3. **lcmsrun links.** `lcmsrun.raw_file` / `mzml_file` / `hdf5_file` are set to the `Key` of the file row with the same `name`.
+3. **lcmsrun links.** `lcmsrun.raw_file` / `mzml_file` / `hdf5_file` point to the file row with the same `name`. When several rows share a name, an existing valid link is kept; otherwise the newest row wins.
 
-Changes:
+One walk of `raw_data` (about 6 minutes) collects all three file types. A LIMS read that hits `--lims_max_rows` (default 5,000,000) aborts the run, so a truncated read can't insert duplicates. The log, `/global/cfs/cdirs/m2650/untargeted_logs/lims_update.log`, has scan and per-table counts with timings and a sample of inserted files.
 
-- **Disk scan:** one walk of `raw_data` collects all three file types. The old script ran three `find` passes. On production the walk found the same 313,845 / 438,447 / 438,454 files with identical mtimes, in 5.8 min instead of 9.4 min.
-- **Queries:** each LIMS table is fetched once and re-fetched only after inserts; there is no `UNION` query.
-- **Deterministic names:** names keep the original dot order. The old code joined name pieces through a `set`, so names with internal dots, like `n.__234.a`, could come out scrambled and never link across file types. Names without internal dots are unchanged.
-- **Stable links:** when several file rows share a name, an existing valid link is kept; otherwise the newest row wins. The old code picked whichever row LabKey returned first, which could change between runs.
-- **Truncation guard:** a LIMS read that hits `--lims_max_rows` (default 5,000,000) aborts the run. Without it, missing rows would look like new files and be inserted as duplicates.
-- **Logs:**
-  - scan and per-table counts with timings, including rows only in LIMS and names matching several file rows;
-  - a sample of inserted files;
-  - a final summary.
-
-  The log file is `/global/cfs/cdirs/m2650/untargeted_logs/lims_update.log`, same as before.
-
-Scheduling: nightly at 01:30. Untargeted Step 1 scans `raw_data` instead of reading `lcmsrun_plus`, so nothing waits for this sync; it keeps the LIMS file tables complete. When it ran every 30 minutes, 279 of 302 runs (Dec 2026) found nothing to insert, and each walked all of `raw_data` (about 6 minutes).
-
-```bash
-#SCRON --job-name untargeted_lims_update
-#SCRON -q cron
-#SCRON -A m2650
-#SCRON -t 01:00:00
-#SCRON -o /global/cfs/cdirs/m2650/untargeted_logs/lims_update_scron.log
-#SCRON --open-mode=append
-30 1 * * * METATLAS_DATA_DIR=/global/cfs/cdirs/metatlas /global/common/software/m2650/metatlas2/scripts/metatlas2.sh lims-sync
-```
+It runs nightly. Nothing in metatlas2 waits for it: the untargeted pipeline finds projects on disk.
 
 ---
 
-## Reports and AWS archive
+## S3 archive
 
-All scripts are in `scripts/ingest/` and keep their arguments, files and output formats. The sender address is no longer hardcoded: set `METATLAS2_REPORT_SENDER` to give mailx a reply-to.
+`scripts/ingest/sync_to_aws.sh <jgi|egsb> [--changed_days N]` archives `*.raw` and `*/other/*` to `s3://northen-archive/raw_data/<subdir>/<project>` with `aws s3 sync --storage-class GLACIER`.
 
-| Script | Schedule | Notes |
+- One sync runs per project directory, newest first. Each lists one S3 prefix, so memory stays small, and a run cut off by its time limit has covered the newest projects.
+- With `--changed_days N` (hourly, N = 2), only projects containing a directory whose ctime is within N days. New files arrive by rename, which updates the directory. A run takes seconds.
+- Without it (weekly), every project.
+- Output lines are timestamped (`Dec 22 10:05:01 upload: …`) in `/global/cfs/cdirs/m2650/aws_s3_sync_log/<subdir>.log`, which the AWS report reads.
+
+**Not archived:** files under `Other/` (capital O) that don't end in `.raw`, because the filter is case-sensitive. That is about 7,500 files (2.7 TB), almost all Compound Discoverer `.cmbx` results in egsb. To archive them, add `--include 'Other/*' --include '*/Other/*'` in `sync_to_aws.sh`.
+
+Environment overrides: `RAW_DATA_DIR`, `S3_RAW_DATA`, `AWS_SYNC_LOG_DIR`, `AWS_CLI` (if `aws` is not on `PATH`).
+
+---
+
+## Reports and log rotation
+
+| Script | When | What |
 |---|---|---|
-| `email_conversion_report.sh <jgi\|egsb> <days>` | Tue 15:00 | Uses `conversion_report.sh`, which counts `.h5` / `.failed` / `.progress` files and extracts their `ERROR` lines. |
-| `sync_to_aws.sh <jgi\|egsb> [--changed_days N]` | hourly with `--changed_days 2`; every project Sat 20:00 | `aws s3 sync --storage-class GLACIER` of `*.raw` and `*/other/*`, one sync per project directory (newest first) to `s3://northen-archive/raw_data/<subdir>/<project>`. With `--changed_days N`, only projects containing a directory whose ctime is within N days: new files arrive by rename, which updates the directory. The hourly run takes seconds; the old hourly full sync listed the whole bucket, often hit its 59-minute limit and once ran out of memory. Lines are timestamped like moreutils `ts` without needing it installed. Set `AWS_CLI` if `aws` is not on `PATH`. |
-| `email_aws_report.sh <jgi\|egsb> <days>` | Tue 15:00 | Summarises `upload:` / `error:` lines from the sync log. |
-| `weekly_reports.sh [days]` | Tue 15:00 | Sends the AWS and conversion reports for both subdirectories and the two untargeted project reports, from one scron job. A failing report doesn't stop the others. |
-| `logrotate.conf` | 02:48 | One config for every msdata log directory under `/global/cfs/cdirs/m2650` (with `logrotate.rsyncd.conf`, one `rotate_logs` job). |
+| `scripts/ingest/weekly_reports.sh [days]` | Tue 15:00 | Runs the six weekly emails below; a failing one doesn't stop the others |
+| `scripts/ingest/email_aws_report.sh <jgi\|egsb> <days>` | weekly | Counts `upload:` / `error:` lines in the sync log |
+| `scripts/ingest/email_conversion_report.sh <jgi\|egsb> <days>` | weekly | Counts `.h5` / `.failed` / `.progress` files and lists their `ERROR` lines (`conversion_report.sh`) |
+| `scripts/untargeted/email_untargeted_project_report.sh <days> <jgi\|eb>` | weekly | See [untargeted_workflow.md](untargeted_workflow.md#scheduling) |
 
-Environment overrides:
+Recipients are read from `/global/cfs/cdirs/metatlas/raw_data/email_<jgi|egsb>_reports` (`REPORT_RECIPIENTS_DIR` overrides the directory). Set `METATLAS2_REPORT_SENDER` to give mailx a reply-to address.
 
-| Variable | Overrides |
-|---|---|
-| `RAW_DATA_DIR` | Raw data root |
-| `REPORT_RECIPIENTS_DIR` | Directory holding the `email_<subdir>_reports` files |
-| `AWS_SYNC_LOG_DIR` | AWS sync log directory |
-| `S3_RAW_DATA` | S3 archive destination |
-
-**Not archived:** files under `Other/` (capital O) that don't end in `.raw`. The `*/other/*` filter is case-sensitive, and most egsb projects use `Other/`. On 2026-12-21 that was 7,512 files (2.66 TB), almost all Compound Discoverer `.cmbx` results. The `.raw` files in `Other/` are archived. To archive the rest, add `--include 'Other/*' --include '*/Other/*'` in `sync_to_aws.sh`.
+`rotate_logs` runs logrotate with `scripts/ingest/logrotate.conf` (every log directory under `/global/cfs/cdirs/m2650`) and `scripts/ingest/logrotate.rsyncd.conf` (the rsync daemon log, rotated with `copytruncate` because the daemon keeps it open). Logs rotate by size; `<log>.1` stays uncompressed, older copies are gzipped.
 
 ---
 
-## Production deployment
+## meta_atlas MySQL backup
 
-Every scheduled job runs from the production clone `/global/common/software/m2650/metatlas2`, never from a development checkout. Until December 2026 they ran from `/global/cfs/cdirs/metatlas/tools/metatlas2`, so a `git checkout` there changed what production ran. Without setgid directories, it also left files unreadable to `msdata`: ingest stopped for 28 h, 20 h and 66 h that month, and nothing alerted.
+`scripts/maintenance/backup_meta_atlas_db.sh --prune` dumps the meta_atlas database (nerscdb04) weekly to `/global/cfs/cdirs/metatlas/mysql_backups/meta_atlas.<date>.<time>.sql.gz`.
 
-How code reaches the jobs:
-
-- `scripts/metatlas2.sh`, the converter orchestrator, the shell scripts and the untargeted config are read from the clone.
-- The Python that `metatlas2.sh` runs comes from the image `ghcr.io/biorack/metatlas2:latest`. CI builds `latest` and `sha-<commit>` on every push to `main`.
-- `update_prod` (every 10 minutes) keeps the two in step:
-  1. `git fetch origin main`; if nothing is new, stop.
-  2. Pull `sha-<new commit>`; if CI hasn't built it yet, stop and retry next time.
-  3. Pull `latest`, then `git merge --ff-only`, and log `Deployed <sha> (<subject>)` to `/global/cfs/cdirs/m2650/deploy_logs/update_prod.log`.
-
-  It refuses to deploy over local changes or a history that isn't a fast-forward. Never edit the clone in place: merge to `main` instead.
-
-### One-time setup (as msdata)
-
-```bash
-# 1. The clone
-cd /global/common/software/m2650
-git clone https://github.com/biorack/metatlas2.git metatlas2
-chgrp -R metatlas metatlas2 && chmod -R g+rX metatlas2
-find metatlas2 -type d -exec chmod g+s {} +
-shifterimg pull docker:ghcr.io/biorack/metatlas2:latest
-
-# 2. Directories for the new jobs' logs and state (Slurm won't create an -o directory)
-mkdir -p /global/cfs/cdirs/m2650/deploy_logs /global/cfs/cdirs/m2650/ingest_health
-chgrp metatlas /global/cfs/cdirs/m2650/deploy_logs /global/cfs/cdirs/m2650/ingest_health
-chmod 2770 /global/cfs/cdirs/m2650/deploy_logs /global/cfs/cdirs/m2650/ingest_health
-
-# 3. Check from the clone, changing nothing
-P=/global/common/software/m2650/metatlas2
-export METATLAS_DATA_DIR=/global/cfs/cdirs/metatlas
-$P/scripts/metatlas2.sh convert-raw convert jgi --dry_run --log_to_stdout
-$P/scripts/metatlas2.sh untargeted run --dry_run --log_to_stdout --config $P/configs/untargeted/untargeted_pipeline.yaml
-$P/scripts/deploy/update_prod.sh --dry_run
-$P/scripts/ingest/check_ingest_health.sh --dry_run
-
-# 4. Back up the installed scrontab, then install the new one
-scrontab -l > /global/common/software/m2650/infrastructure_automation/scrontab_backup/scrontab.backup.$(date +%Y%m%d)
-scrontab $P/scripts/deploy/msdata.scrontab
-```
-
-On dtn04, as msdata (this replaces the whole crontab, so compare with `crontab -l` first):
-
-```bash
-crontab /global/common/software/m2650/metatlas2/scripts/deploy/dtn04.crontab
-pkill -u msdata -f 'rsync --daemon'    # cron restarts it from the clone within 5 minutes
-```
-
-To roll back, reinstall the backup with `scrontab <backup file>`.
-
-What the new scrontab changes (23 entries → 15):
-
-| Change | Why |
-|---|---|
-| All paths → `/global/common/software/m2650/metatlas2`; `status_tracker` without `--dev` | Production no longer follows a development checkout |
-| `update_prod` replaces `shifter_pull_metatlas2` | Pulls only after a merge (was 288 pulls a day), and the code never runs ahead of its image |
-| `ingest_health` added | See [Health check](#health-check) |
-| `untargeted_lims_update` every 30 min → nightly | See [LIMS file sync](#lims-file-sync) |
-| S3 sync hourly → hourly for changed projects, plus a weekly full sync | See [Reports and AWS archive](#reports-and-aws-archive) |
-| 5 `rotate_*` jobs → `rotate_logs`; 6 Tuesday email jobs → `weekly_reports` | Same logs and emails |
-| `meta_atlas_db_backup` → `scripts/maintenance/backup_meta_atlas_db.sh --prune` | Identical dumps are discarded (`--skip-dump-date`, `gzip -n`); keeps the newest 4, plus the newest of each of the last 6 months; 1 h limit (it hit 30 min) |
-| `shifter_pull_metatlas` every 5 min → daily | The legacy image rarely changes, and the 5-minute job often hit its limit |
-| `infrastructure_automation_repo_pull`, `rotate_copy_rename_logs` removed | Nothing on Perlmutter uses that checkout; the copy/rename log has been empty since 2025 |
-
-## Health check
-
-`scripts/ingest/check_ingest_health.sh` (job `ingest_health`, hourly at :50) emails the list in `raw_data/email_untargeted_errors-warnings` when:
-
-- a job hasn't logged success within its limit:
-
-  | Job | Evidence | Limit |
-  |---|---|---|
-  | `jgi_converter`, `egsb_converter` | `Successfully started file conversion` in `file_converter_logs/<subdir>.log` | 1 h |
-  | LIMS file sync (nightly) | `Successfully completed LIMS file sync` in `untargeted_logs/lims_update.log` | 26 h |
-  | untargeted pipeline | `Successfully completed run_untargeted_pipeline.py` in `untargeted_logs/untargeted_pipeline.log` | 5 h |
-  | progress sync | modification time of `untargeted_logs/progress_sync_scron.out` | 1 h |
-
-- a scron `-o` log gained a line with `Permission denied`, `DUE TO TIME LIMIT`, `oom_kill` or `command not found` since the last check (the logs are listed in `default_scron_logs` in `metatlas2/ingest/health.py`);
-- `scrontab -l` shows a `#DISABLED` entry.
-
-It sends one email when the set of problems changes, repeats it every 24 h while the problems last (`--repeat_hours`), and sends a "recovered" email when they clear. State is in `/global/cfs/cdirs/m2650/ingest_health/state.json`. If the check itself crashes, the wrapper emails its output. `check_ingest_health.sh --dry_run` prints the current status without sending mail.
+- A dump identical to the newest kept one is discarded.
+- `--prune` keeps the newest 4 dumps plus the newest of each of the last 6 months (`KEEP_WEEKLY`, `KEEP_MONTHLY`).
+- `--no_dump` without `--prune` only prints what retention would delete.

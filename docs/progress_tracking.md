@@ -223,13 +223,7 @@ metatlas2.sh progress set-type custom --project PROJECT --rta 0 --tga 2 --polari
 1. Create a blank Google Sheet and share it as **Editor** with the metatlas service account. Running `progress setup-sheet` without access prints the account's address.
 2. Put the spreadsheet ID in `SPREADSHEET_ID` in `metatlas2/progress/config.py`.
 3. Build the tabs and fill them: `metatlas2.sh progress setup-sheet`, then `metatlas2.sh progress sync --all`.
-4. The sync runs every 15 minutes as `msdata` (job `status_tracker` in [`scripts/deploy/msdata.scrontab`](../scripts/deploy/msdata.scrontab)), from the production clone and the `latest` image like the other jobs. A change to the sync reaches it after merging to `main`:
-
-   ```bash
-   */15 * * * * METATLAS_DATA_DIR=/global/cfs/cdirs/metatlas /global/common/software/m2650/metatlas2/scripts/metatlas2.sh progress sync
-   ```
-
-   The hourly health check emails if `progress_sync_scron.out` hasn't been written for an hour ([raw_data_ingest.md](raw_data_ingest.md#health-check)).
+4. `msdata` runs `metatlas2.sh progress sync` every 15 minutes (job `status_tracker` in [`scripts/deploy/msdata.scrontab`](../scripts/deploy/msdata.scrontab)), from the production clone and image, so a change to the sync takes effect once merged to `main`. The health check emails if `progress_sync_scron.out` hasn't been written for an hour ([raw_data_ingest.md](raw_data_ingest.md#health-check)).
 
 To try out changes without touching the real sheet, point `METATLAS2_PROGRESS_DIR` at a scratch folder and `METATLAS2_PROGRESS_SHEET_ID` at a copy of the sheet.
 
