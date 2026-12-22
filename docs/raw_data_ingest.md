@@ -64,6 +64,8 @@ crontab /global/common/software/m2650/metatlas2/scripts/deploy/dtn04.crontab    
 
 The development checkout `/global/cfs/cdirs/metatlas/tools/metatlas2` is only for `metatlas2.sh --dev` and the `metatlas2-dev` kernel; nothing scheduled runs from it.
 
+After a deploy, check production with `scripts/deploy/check_prod.sh`; [production_checks.md](production_checks.md) has the full process.
+
 ---
 
 ## Health check
