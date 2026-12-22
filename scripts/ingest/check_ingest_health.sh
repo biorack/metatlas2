@@ -18,7 +18,8 @@ REPO_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 HOST_PY="${METATLAS2_HOST_PYTHON:-/usr/bin/python3.11}"
 export HEALTH_RECIPIENTS_FILE="${HEALTH_RECIPIENTS_FILE:-/global/cfs/cdirs/metatlas/raw_data/email_untargeted_errors-warnings}"
 
-output="$(PYTHONPATH="${REPO_DIR}" "${HOST_PY}" -m metatlas2.ingest.health "$@" 2>&1)"
+# PYTHONSAFEPATH: import from this checkout only, never from the caller's working directory.
+output="$(PYTHONPATH="${REPO_DIR}" PYTHONSAFEPATH=1 "${HOST_PY}" -m metatlas2.ingest.health "$@" 2>&1)"
 rc=$?
 while IFS= read -r line; do printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${line}"; done <<< "${output}"
 

@@ -1,11 +1,8 @@
 #!/bin/bash
 # Start the rsync daemon on dtn04.nersc.gov that receives raw data from metabo-dtn
-# (scripts/ingest/file_transfer_sync.sh) and writes it into raw_data/{jgi,egsb}.
-# Ported from metatlas-repo/utils/rsyncd.start.sh; it now reads the config that sits
-# next to this script (rsyncd.<hostname>.conf) instead of the legacy repo.
-#
-# msdata's crontab on dtn04.nersc.gov (restarts the daemon if it isn't running):
-#   */5 * * * * /bin/flock -w 0 /tmp/msdata.rsyncd.lock /global/cfs/cdirs/metatlas/tools/metatlas2/scripts/ingest/rsyncd_start.sh
+# (scripts/ingest/file_transfer_sync.sh) and writes it into raw_data/{jgi,egsb}. It reads the
+# config next to this script (rsyncd.<hostname>.conf). msdata's crontab on dtn04.nersc.gov
+# (scripts/deploy/dtn04.crontab) runs it every 5 minutes to restart the daemon if it isn't running.
 #
 # If the daemon is already running, the new one can't bind the port and exits;
 # that's expected. The daemon re-reads its config on every connection, so config
