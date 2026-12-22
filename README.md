@@ -110,6 +110,7 @@ instructions on managing tags in the shared Google Sheet.
 | **[untargeted_workflow.md](docs/untargeted_workflow.md)** | Automated untargeted pipeline: LIMS project discovery, MZmine, GNPS2 FBMN, zip/Google Drive upload |
 | **[progress_tracking.md](docs/progress_tracking.md)** | The "Metabolomics_Tracking" sheet: automatic progress of targeted, untargeted and standards-annotation runs |
 | **[raw_data_ingest.md](docs/raw_data_ingest.md)** | Raw file conversion (.raw → .mzML → .h5), LIMS file-table sync, S3 archive and their email reports |
+| **[production_checks.md](docs/production_checks.md)** | Checking production after a deploy: automated checks, then ingest, untargeted and targeted test runs |
 
 ### Developer Resources
 

@@ -201,3 +201,25 @@ def test_health_check_watches_every_scron_log_it_names():
     # Every freshness check reads a log one of the jobs writes (directly or via the job's own log).
     for check in health.default_freshness_checks():
         assert Path(check.path).parent.as_posix() in {Path(o).parent.as_posix() for o in outputs}, check
+
+
+# ---------------------------------------------------------------------------
+# scripts/deploy/check_prod.sh
+# ---------------------------------------------------------------------------
+CHECK_PROD = REPO / "scripts" / "deploy" / "check_prod.sh"
+
+
+def test_check_prod_is_valid_bash_and_executable():
+    assert os.access(CHECK_PROD, os.X_OK)
+    subprocess.run(["bash", "-n", str(CHECK_PROD)], check=True)
+
+
+def test_check_prod_and_docs_run_only_untargeted_step_1():
+    """The read-only Step 1 check skips every other step; keep the list in step with STEP_NAMES."""
+    import re
+    from metatlas2.untargeted.config import STEP_NAMES
+
+    expected = ",".join(s for s in STEP_NAMES if s != "Sync")
+    for path in (CHECK_PROD, REPO / "docs" / "production_checks.md"):
+        skips = re.findall(r"--skip_steps (\S+)", path.read_text())
+        assert skips and all(s == expected for s in skips), (path, skips)
