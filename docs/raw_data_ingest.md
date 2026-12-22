@@ -74,19 +74,23 @@ The development checkout `/global/cfs/cdirs/metatlas/tools/metatlas2` is only fo
 
   | Job | Evidence | Limit |
   |---|---|---|
+  | transfer from `metabo-dtn` (jgi, egsb) | a successful session into that module in the dtn04 rsync daemon log, `rsyncd/logs/rsyncd.dtn04.nersc.gov.log` | 2 h |
   | `jgi_converter`, `egsb_converter` | `Successfully started file conversion` in `file_converter_logs/<subdir>.log` | 1 h |
   | LIMS file sync | `Successfully completed LIMS file sync` in `untargeted_logs/lims_update.log` | 26 h |
   | untargeted pipeline | `Successfully completed run_untargeted_pipeline.py` in `untargeted_logs/untargeted_pipeline.log` | 5 h |
   | progress sync | modification time of `untargeted_logs/progress_sync_scron.out` | 1 h |
 
-- a scron `-o` log has a new line with `Permission denied`, `DUE TO TIME LIMIT`, `oom_kill` or `command not found` (the logs are listed in `default_scron_logs` in `metatlas2/ingest/health.py`);
+- a scron `-o` log or the rsync daemon log has a new line with `Permission denied`, `DUE TO TIME LIMIT`, `oom_kill`, `command not found` or `Disk quota exceeded` (the logs are listed in `default_scron_logs` in `metatlas2/ingest/health.py`);
+- `deploy_logs/update_prod.log` has a new `ERROR:` line (any failed deploy step), or `update_prod` has waited more than 2 h for a commit's CI image (`--deploy_wait_hours`), which usually means the image build failed;
 - `scrontab -l` shows a `#DISABLED` entry.
 
 It emails when the set of problems changes, repeats every 24 h while they last (`--repeat_hours`), and sends a "recovered" email when they clear. A healthy run logs `OK: all checked jobs are running`. State is in `/global/cfs/cdirs/m2650/ingest_health/state.json`. If the check itself crashes, the wrapper emails its output.
 
 ```bash
 check_ingest_health.sh --dry_run      # print the status; no email, no state change
-# Test the alert email: every job looks stale, mail goes only to you, production state is untouched
+# Test the alert email: --max_age_hours 0.01 (36 s) makes every job look stale, so expect one
+# email listing all of them; mail goes only to you and production state is untouched.
+# Run it again: no email (nothing changed). Run it once more without --max_age_hours: a "recovered" email.
 echo you@lbl.gov > /tmp/me.txt
 HEALTH_RECIPIENTS_FILE=/tmp/me.txt check_ingest_health.sh --max_age_hours 0.01 --state_dir /tmp/health_test
 ```
