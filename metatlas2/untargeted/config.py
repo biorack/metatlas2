@@ -18,6 +18,9 @@ import yaml
 
 SECTIONS = ("paths", "lims", "project_selection", "mzmine", "filtering", "gnps2", "gdrive")
 
+#: Values of ``PROJECT_SELECTION.discovery_source``.
+DISCOVERY_SOURCES = ("disk", "lims")
+
 #: Names accepted by ``--skip_steps`` (order matters: index == step number - 1).
 STEP_NAMES = (
     "Sync",
@@ -64,6 +67,12 @@ DEFAULT_CONFIG: dict[str, dict[str, Any]] = {
         "skip_blank_filter": False,
         # Sample-group designator(s) of extraction controls (field 12 of filenames).
         "background_designator": ["ExCtrl"],
+        # Where Step 1 finds projects: "disk" scans raw_data/<subdir>/<project>/*.mzML;
+        # "lims" reads LIMS files_table (lcmsrun_plus), which the LIMS file sync keeps current.
+        "discovery_source": "disk",
+        # raw_data subdirectories the raw converter processes. With disk discovery, a project
+        # there is picked up only once every .raw has a .h5 or .failed next to it.
+        "converted_subdirs": ["jgi", "egsb"],
     },
     "mzmine": {
         "executable": "/global/common/software/m2650/mzmine_parameters/MZmine/MZmine-3.7.2/bin/MZmine",
@@ -247,6 +256,11 @@ def load_untargeted_config(
     # Normalise list-valued and numeric keys.
     sel = config["project_selection"]
     sel["background_designator"] = _as_list(sel["background_designator"]) or ["ExCtrl"]
+    sel["converted_subdirs"] = _as_list(sel.get("converted_subdirs"))
+    sel["discovery_source"] = str(sel.get("discovery_source") or "disk").lower()
+    if sel["discovery_source"] not in DISCOVERY_SOURCES:
+        raise ValueError(f"PROJECT_SELECTION.discovery_source must be one of {list(DISCOVERY_SOURCES)} "
+                         f"(got {sel['discovery_source']!r})")
     config["paths"]["fallback_raw_data_subdirs"] = _as_list(config["paths"]["fallback_raw_data_subdirs"])
     for key, value in list(config["filtering"].items()):
         config["filtering"][key] = normalize_number(value)

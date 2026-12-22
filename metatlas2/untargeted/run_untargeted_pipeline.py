@@ -70,6 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--custom_mzmine_batch_params", default=None, help="Full path to a custom MZmine batch XML.")
     run.add_argument("--skip_blank_filter", action="store_const", const=True, default=None,
                      help="Keep files with 'Blank' in the name.")
+    run.add_argument("--discovery_source", choices=["disk", "lims"], default=None,
+                     help="Find new projects by scanning raw_data (disk, default) or in LIMS lcmsrun_plus (lims).")
     # Step 2
     run.add_argument("--background_ratio", type=float, default=None, help="Sample/control ratio for filtering.")
     run.add_argument("--zero_value", type=float, default=None, help="Fraction of lowest nonzero value used for zeros.")
@@ -129,6 +131,7 @@ def config_overrides(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
             "background_designator": g("background_designator"),
             "validate_names": g("validate_names"),
             "skip_blank_filter": g("skip_blank_filter"),
+            "discovery_source": g("discovery_source"),
         },
         "mzmine": {"custom_batch_params": g("custom_mzmine_batch_params")},
         "filtering": {k: g(k) for k in (

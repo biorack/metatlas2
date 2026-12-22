@@ -1,14 +1,18 @@
-"""Step 1: find new projects in LIMS and write their MZmine inputs.
+"""Step 1: find new projects on disk (or in LIMS) and write their MZmine inputs.
 
-A project (raw-data directory, LIMS ``parent_dir``) becomes a new untargeted
-task when all of these hold:
+A project (raw-data directory ``raw_data/<subdir>/<project>``, LIMS
+``parent_dir``) becomes a new untargeted task when all of these hold:
 
-* it has POS or NEG mzML files in LIMS ``lcmsrun_plus``;
+* it has POS or NEG mzML files (found by scanning ``raw_data`` two levels
+  deep, or in LIMS ``lcmsrun_plus`` with ``discovery_source: lims``);
 * it is not already in ``untargeted_tasks`` (unless ``--force_reprocess`` with
   ``--direct_input``);
-* its newest file is older than ``min_file_age_hours`` (3 h);
+* its newest mzML is older than ``min_file_age_hours`` (3 h);
 * at least one file name contains ``MS2``/``MSMS`` and not ``_MS1_``;
-* its raw-data directory has no opt-out file (``NO_UNTARGETED.TXT`` or ``nountargeted.txt``, any case).
+* its raw-data directory has no opt-out file (``NO_UNTARGETED.TXT`` or ``nountargeted.txt``, any case);
+* (disk discovery only) in the subdirectories the converter handles
+  (``converted_subdirs``), every ``.raw`` has a ``.h5`` or ``.failed``, so a
+  project is never picked up while its conversion is unfinished.
 
 For each polarity with files, ``{output_dir}/{project}_{polarity}/`` gets the
 metadata table, MZmine batch XML, mzML file list, and sbatch/runner scripts,
@@ -20,6 +24,7 @@ from __future__ import annotations
 import glob
 import os
 import shutil
+import time
 from typing import Any
 
 import numpy as np
@@ -210,6 +215,96 @@ def write_metadata_per_new_project(
     return projects
 
 
+def scan_project_mzmls(
+    raw_data_dir: str,
+    include: list[str] | set[str] | None = None,
+    exclude: set[str] | None = None,
+    converted_subdirs: list[str] | tuple[str, ...] = (),
+) -> tuple[pd.DataFrame, dict[str, str]]:
+    """Inventory ``{raw_data_dir}/<subdir>/<project>/*.mzML`` straight from disk.
+
+    The rows have the ``lcmsrun_plus`` columns Step 1 uses, with the same
+    meaning: ``mzml_file`` (full path), ``parent_dir`` (project directory
+    name), ``timeepoch`` (mzML mtime), ``polarity`` (file-name field 9) and
+    ``sample_group`` (field 12). A missing field is ``""``, as in LIMS.
+    Only regular entries are listed, and symlinked directories are not
+    followed, the same as the LIMS file sync.
+
+    Args:
+        raw_data_dir: Root holding ``<subdir>/<project>/`` directories.
+        include: If given, only these project names are scanned (``--direct_input``).
+        exclude: Project names to skip, e.g. those already in ``untargeted_tasks``.
+            Compared after ``strip()``, as Step 1 compares LIMS names.
+        converted_subdirs: Subdirectories the raw converter processes. A project
+            there with a ``.raw`` that has neither ``.h5`` nor ``.failed`` is
+            reported as not ready.
+
+    Returns:
+        ``(rows, not_ready)``: the mzML rows sorted by path, and ``{project: reason}``
+        for projects whose conversion is unfinished. Directory listing order is not
+        stable on CFS, and Step 1 assigns the GNPS ``CONTROL``/``CASE`` columns in
+        order of first appearance, so the rows are sorted to make that repeatable.
+    """
+    converted = set(converted_subdirs or ())
+    include = set(include) if include is not None else None
+    exclude = exclude or set()
+    rows: list[tuple[str, str, int, str, str]] = []
+    not_ready: dict[str, str] = {}
+
+    def field(stem_fields: list[str], i: int) -> str:
+        return stem_fields[i] if i < len(stem_fields) else ""
+
+    try:
+        subdirs = sorted((e for e in os.scandir(raw_data_dir) if e.is_dir(follow_symlinks=False)),
+                         key=lambda e: e.name)
+    except OSError as err:
+        raise RuntimeError(f"Cannot list raw data directory {raw_data_dir}: {err}") from err
+    for sub in subdirs:
+        try:
+            projects = [e for e in os.scandir(sub.path) if e.is_dir(follow_symlinks=False)]
+        except OSError as err:
+            logger.warning(tab_print(f"Skipping unreadable raw data subdirectory {sub.path}: {err}", 2))
+            continue
+        for project in projects:
+            name = project.name
+            if include is not None and name not in include:
+                continue
+            if name.strip() in exclude:
+                continue
+            raws: set[str] = set()
+            finished: set[str] = set()
+            try:
+                with os.scandir(project.path) as it:
+                    for entry in it:
+                        lower = entry.name.lower()
+                        if lower.endswith(".mzml"):
+                            try:
+                                mtime = int(entry.stat(follow_symlinks=False).st_mtime)
+                            except OSError:
+                                continue
+                            stem_fields = os.path.splitext(entry.name)[0].split("_")
+                            rows.append((entry.path, name, mtime, field(stem_fields, 9), field(stem_fields, 12)))
+                        elif sub.name in converted:
+                            stem, ext = os.path.splitext(entry.name)
+                            if ext == ".raw":
+                                try:
+                                    if entry.is_file(follow_symlinks=False):
+                                        raws.add(stem)
+                                except OSError:
+                                    continue
+                            elif ext in (".h5", ".failed"):
+                                finished.add(stem)
+            except OSError as err:
+                logger.warning(tab_print(f"Skipping unreadable project directory {project.path}: {err}", 2))
+                continue
+            pending = raws - finished
+            if pending:
+                not_ready[name] = f"{len(pending)} of {len(raws)} .raw files in {sub.name} not converted yet"
+    rows.sort()
+    df = pd.DataFrame(rows, columns=["mzml_file", "parent_dir", "timeepoch", "polarity", "sample_group"])
+    return df, not_ready
+
+
 def _prepare_lcmsruns(df: pd.DataFrame) -> pd.DataFrame:
     """Cleanup of the ``lcmsrun_plus`` table."""
     df = df[pd.notna(df["mzml_file"])].copy()
@@ -220,8 +315,14 @@ def _prepare_lcmsruns(df: pd.DataFrame) -> pd.DataFrame:
     return df.replace("", np.nan)
 
 
-def find_new_projects(ctx: RunContext, lcmsruns: pd.DataFrame, tasks: pd.DataFrame) -> list[str]:
-    """Names of projects eligible to become new untargeted tasks (see module docstring)."""
+def find_new_projects(
+    ctx: RunContext, lcmsruns: pd.DataFrame, tasks: pd.DataFrame, not_ready: dict[str, str] | None = None
+) -> list[str]:
+    """Names of projects eligible to become new untargeted tasks (see module docstring).
+
+    *not_ready* maps project names whose conversion is unfinished to a reason;
+    they are skipped and logged.
+    """
     sel = ctx.config["project_selection"]
     cutoff = ctx.clock() - float(sel["min_file_age_hours"]) * 3600
     newest = lcmsruns.groupby("parent_dir")["timeepoch"].max()
@@ -244,7 +345,13 @@ def find_new_projects(ctx: RunContext, lcmsruns: pd.DataFrame, tasks: pd.DataFra
         logger.info(tab_print(f"Force reprocessing {len(candidates)} projects regardless of LIMS status", 2))
     else:
         candidates = list(np.setdiff1d(all_folders, in_tasks))
-    return sorted(set(candidates) & old_enough & ms2_dirs)
+    eligible = set(candidates) & old_enough & ms2_dirs
+    unconverted = sorted(eligible & set(not_ready or {}))
+    if unconverted:
+        logger.info(tab_print("Note: Skipping projects whose raw file conversion is not finished:", 2))
+        for folder in unconverted:
+            logger.info(tab_print(f"{folder} ({not_ready[folder]})", 3))
+    return sorted(eligible - set(unconverted))
 
 
 def _write_polarity_inputs(
@@ -316,21 +423,38 @@ def update_new_untargeted_tasks(ctx: RunContext) -> pd.DataFrame | None:
     lims_cfg = ctx.config["lims"]
     sel = ctx.config["project_selection"]
     paths = ctx.paths
+    source = sel.get("discovery_source", "disk")
 
-    df = ctx.lims.get_table(lims_cfg["files_table"])
-    if ctx.direct_input is not None:
-        df = df[df["parent_dir"].isin(ctx.direct_input)]
-        if df.empty:
-            logger.info(tab_print(f"Projects in direct input ({ctx.direct_input}) are not in LIMS lcmsruns table", 1))
-            return None
+    tasks = ctx.lims.get_table(ctx.tasks_table)
+    not_ready: dict[str, str] = {}
+    if source == "lims":
+        df = ctx.lims.get_table(lims_cfg["files_table"])
+        if ctx.direct_input is not None:
+            df = df[df["parent_dir"].isin(ctx.direct_input)]
+        where = "the LIMS lcmsruns table"
+    else:
+        # Projects already in untargeted_tasks can never become new tasks, so skip
+        # scanning them (unless --force_reprocess re-creates direct-input projects).
+        reprocess = ctx.force_reprocess and ctx.direct_input is not None
+        tracked = set() if reprocess or tasks.empty else {str(p).strip() for p in tasks["parent_dir"]}
+        t0 = time.time()
+        df, not_ready = scan_project_mzmls(
+            paths["raw_data_dir"], include=ctx.direct_input, exclude=tracked,
+            converted_subdirs=sel.get("converted_subdirs") or ())
+        logger.info(tab_print(
+            f"Scanned {paths['raw_data_dir']} in {time.time() - t0:.1f}s: {df['parent_dir'].nunique()} untracked "
+            f"project(s) with {len(df)} mzML file(s) ({len(tracked)} tracked projects skipped)", 1))
+        where = f"{paths['raw_data_dir']} (or already tracked)"
     if df.empty:
-        logger.info(tab_print("No new projects to add to untargeted tasks!", 2))
+        if ctx.direct_input is not None:
+            logger.info(tab_print(f"Projects in direct input ({ctx.direct_input}) have no mzML files in {where}", 1))
+        else:
+            logger.info(tab_print("No new projects to add to untargeted tasks!", 2))
         return None
     df = _prepare_lcmsruns(df)
-    tasks = ctx.lims.get_table(ctx.tasks_table)
 
     logger.info(tab_print("Comparing LIMS untargeted tasks with raw files on disk...", 1))
-    new_folders = find_new_projects(ctx, df, tasks)
+    new_folders = find_new_projects(ctx, df, tasks, not_ready)
     if not new_folders:
         logger.info(tab_print("No new projects to add to untargeted tasks!", 2))
         return None
