@@ -1,0 +1,9 @@
+# msdata's crontab on dtn04.nersc.gov: keep the rsync daemon that receives raw data from
+# metabo-dtn running (scripts/ingest/rsyncd_start.sh, config rsyncd.dtn04.nersc.gov.conf).
+#
+# Install as msdata on dtn04:
+#     crontab /global/common/software/m2650/metatlas2/scripts/deploy/dtn04.crontab
+# The daemon's config path is fixed when it starts, so after changing the path below, stop the
+# running daemon and let this entry restart it from the new location within 5 minutes:
+#     pkill -u msdata -f 'rsync --daemon'
+*/5 * * * * /bin/flock -w 0 /tmp/msdata.rsyncd.lock /global/common/software/m2650/metatlas2/scripts/ingest/rsyncd_start.sh

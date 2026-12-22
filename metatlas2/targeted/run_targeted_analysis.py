@@ -29,7 +29,7 @@ shifter --module=none \\
     --env=METATLAS2_IMAGE_TAG={image_tag} \\
     --env=METATLAS_DATA_DIR={metatlas_data_dir} \\
     --env=HOME={home} \\
-    --env=PYTHONPATH=/app \\
+    --env=PYTHONPATH={pythonpath} \\
     /app/.venv/bin/python -m metatlas2.targeted.run_targeted_analysis run \\
     --config "{config}" \\
     --project "{project}" \\
@@ -88,6 +88,19 @@ def parse_args():
 
     return parser.parse_args()
 
+def _batch_pythonpath() -> str:
+    """PYTHONPATH for the batch job: the one this process got from metatlas2.sh.
+
+    The wrapper sets ``/app`` (the image's code) normally and ``<repo>:/app``
+    with ``--dev``, so a ``--dev submit`` job runs the same working-tree code
+    as ``--dev run``. Anything that is not a plain path list falls back to ``/app``.
+    """
+    value = os.environ.get("PYTHONPATH", "").strip()
+    if not value or any(c in value for c in " \t\n'\"$`\\;&|<>(){}"):
+        return "/app"
+    return value
+
+
 def generate_slurm_script(args, paths) -> str:
     """
     Populate the Slurm template with args and write it to disk.
@@ -119,6 +132,7 @@ def generate_slurm_script(args, paths) -> str:
         image_tag = args.image,
         metatlas_data_dir = os.environ.get("METATLAS_DATA_DIR", ""),
         home = os.environ.get("HOME", str(Path.home())),
+        pythonpath = _batch_pythonpath(),
     )
 
     if args.output:

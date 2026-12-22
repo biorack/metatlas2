@@ -9,6 +9,7 @@ so they work with ``/usr/bin/python3.11`` for any account):
 
 conversion           Scan for unconverted .raw files and run the per-file pipeline.
 run_file_conversion  CLI for the converter.
+health               Hourly check that the scheduled ingest jobs are still running.
 
 Modules that run *inside* the metatlas2 container:
 

@@ -86,6 +86,26 @@ def test_slurm_script_passes_custom_flag(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert "--custom_analysis" in Path(out).read_text()
 
 
+@pytest.mark.parametrize("pythonpath, expected", [
+    (None, "/app"),
+    ("/app", "/app"),
+    ("/global/cfs/cdirs/metatlas/tools/metatlas2:/app", "/global/cfs/cdirs/metatlas/tools/metatlas2:/app"),
+    ("/repo:/app $(id)", "/app"),  # not a plain path list
+])
+def test_slurm_script_keeps_dev_pythonpath(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                           pythonpath: str | None, expected: str) -> None:
+    """`metatlas2.sh --dev submit` sets PYTHONPATH=<repo>:/app; the batch job must use it too."""
+    if pythonpath is None:
+        monkeypatch.delenv("PYTHONPATH", raising=False)
+    else:
+        monkeypatch.setenv("PYTHONPATH", pythonpath)
+    monkeypatch.setattr(sys, "argv", ["prog", "submit", "--config", "c.yaml", "--project", PROJECT,
+                                      "--image", "latest"])
+    out = rta.generate_slurm_script(rta.parse_args(), {"project_directory": str(tmp_path),
+                                                       "log_path": str(tmp_path / "run.log")})
+    assert f"--env=PYTHONPATH={expected} \\" in Path(out).read_text()
+
+
 def test_config_error_records_failed_setup(monkeypatch: pytest.MonkeyPatch, _progress_events_in_tmp: Path,
                                            tmp_path: Path) -> None:
     monkeypatch.setattr(sys, "argv", ["prog", "run", "--config", str(tmp_path / "missing.yaml"), "--project",

@@ -34,7 +34,7 @@ For new users or new machines, complete the one-time setup:
 ```bash
 # Set environment variables (ideally in .bashrc)
 export METATLAS_DATA_DIR="/global/cfs/cdirs/metatlas"
-export PATH="/global/cfs/cdirs/metatlas/tools/metatlas2/scripts:${PATH}"
+export PATH="/global/common/software/m2650/metatlas2/scripts:${PATH}"   # production clone, kept on main
 
 # Install Jupyter kernel specs
 install_kernels.sh

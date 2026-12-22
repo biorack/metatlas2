@@ -96,3 +96,15 @@ def test_parent_dir_num_fields():
     assert parent_dir_num_fields(f"/raw/{PROJECT}_extra/file.mzML") == []
     assert parent_dir_num_fields("/raw/a_b_c/file.mzML")
     assert parent_dir_num_fields(f"/raw/{PROJECT}_x_y/file.mzML")
+
+
+def test_discovery_source_default_and_validation():
+    cfg = load_untargeted_config()
+    assert cfg["project_selection"]["discovery_source"] == "disk"
+    assert cfg["project_selection"]["converted_subdirs"] == ["jgi", "egsb"]
+    cfg = load_untargeted_config(None, {"project_selection": {"discovery_source": "LIMS",
+                                                              "converted_subdirs": "jgi"}})
+    assert cfg["project_selection"]["discovery_source"] == "lims"
+    assert cfg["project_selection"]["converted_subdirs"] == ["jgi"]
+    with pytest.raises(ValueError, match="discovery_source"):
+        load_untargeted_config(None, {"project_selection": {"discovery_source": "labkey"}})

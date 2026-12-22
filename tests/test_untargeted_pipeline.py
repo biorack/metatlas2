@@ -17,7 +17,14 @@ from metatlas2.untargeted.lims import InMemoryLims
 from metatlas2.untargeted.pipeline import parse_skip_steps, run_untargeted_pipeline
 from metatlas2.untargeted.status import PolarityTask
 from metatlas2.untargeted.status_report import REPORT_COLUMNS, format_status_table, get_untargeted_status
-from untargeted_fixtures import PROJECT_JGI, lcmsruns_df, make_config, make_raw_project, simulate_mzmine_outputs
+from untargeted_fixtures import (
+    PROJECT_JGI,
+    lcmsruns_df,
+    make_config,
+    make_raw_project,
+    set_mtimes,
+    simulate_mzmine_outputs,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 NOW = 2_000_000_000.0
@@ -192,6 +199,7 @@ def test_cli_dry_run_makes_no_changes(tmp_path, monkeypatch, drive):
     cfg = make_config(tmp_path)
     raw = tmp_path / "raw_data"
     names = make_raw_project(raw, "jgi", PROJECT_JGI)
+    set_mtimes(raw / "jgi" / PROJECT_JGI, 0)  # disk discovery (the default) reads mzML mtimes
     lims = InMemoryLims({"lcmsrun_plus": lcmsruns_df(PROJECT_JGI, names, raw, "jgi", 0),
                          "untargeted_tasks": pd.DataFrame(columns=["parent_dir"])})
     import metatlas2.untargeted.lims as lims_mod

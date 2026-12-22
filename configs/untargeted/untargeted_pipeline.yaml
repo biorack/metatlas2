@@ -41,6 +41,12 @@ PROJECT_SELECTION:
   skip_blank_filter: false
   # Extraction-control sample group(s) (field 12 of file names).
   background_designator: [ExCtrl]
+  # Where new projects are found: disk scans raw_data/<subdir>/<project>/*.mzML;
+  # lims reads LIMS.files_table (lcmsrun_plus), which the nightly LIMS file sync fills.
+  discovery_source: disk
+  # raw_data subdirectories the raw converter processes. With disk discovery, a project
+  # there is picked up only once every .raw has a .h5 or .failed next to it.
+  converted_subdirs: [jgi, egsb]
 
 MZMINE:
   executable: /global/common/software/m2650/mzmine_parameters/MZmine/MZmine-3.7.2/bin/MZmine

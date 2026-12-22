@@ -18,9 +18,11 @@ Add the following lines to your `~/.bashrc` on NERSC:
 
 ```bash
 echo 'export METATLAS_DATA_DIR="/global/cfs/cdirs/metatlas"' >> ~/.bashrc
-echo 'export PATH="/global/cfs/cdirs/metatlas/tools/metatlas2/scripts:${PATH}"' >> ~/.bashrc
+echo 'export PATH="/global/common/software/m2650/metatlas2/scripts:${PATH}"' >> ~/.bashrc
 source ~/.bashrc
 ```
+
+`/global/common/software/m2650/metatlas2` is the production clone: msdata keeps it on `main`, in step with the `latest` image (see [raw_data_ingest.md](raw_data_ingest.md#production-deployment)). If your `~/.bashrc` still puts `/global/cfs/cdirs/metatlas/tools/metatlas2/scripts` on `PATH`, replace it: that is a development checkout, and its branch changes.
 
 ### 2. Install Jupyter kernel specs
 
@@ -59,26 +61,21 @@ Note: STOP HERE if you are not the owner of the metatlas2 GitHub repository.
 
 Run these steps once on behalf of all analysts. The container image (`ghcr.io/biorack/metatlas2`) is public, so pulling it needs no registry login.
 
-### 1. Clone the repository to a shared location
+### 1. Production clone
+
+msdata owns the production clone and its schedule. Follow [raw_data_ingest.md](raw_data_ingest.md#production-deployment): it creates `/global/common/software/m2650/metatlas2`, pulls the image and installs `scripts/deploy/msdata.scrontab`, whose `update_prod` job keeps the clone and the image on `main` (it replaces the old `pull_latest.sh` cron job).
+
+### 2. Shared development checkout
+
+`/global/cfs/cdirs/metatlas/tools/metatlas2` is the shared development checkout used by the `metatlas2-dev` kernel. Nothing scheduled runs from it. Keep its directories setgid on the shared group, so files that `git` rewrites stay readable to the group:
 
 ```bash
 git clone https://github.com/biorack/metatlas2.git /global/cfs/cdirs/metatlas/tools/metatlas2
 chgrp -R <shared_group> /global/cfs/cdirs/metatlas/tools/metatlas2
 chmod -R g+rX /global/cfs/cdirs/metatlas/tools/metatlas2
+find /global/cfs/cdirs/metatlas/tools/metatlas2 -type d -exec chmod g+s {} +
 ```
 
-### 2. Pull the container image
-
-```bash
-shifterimg pull docker:ghcr.io/biorack/metatlas2:latest
-```
-
-### 3. Register a cron job to keep the image current
-
-```bash
-*/5 * * * * /global/cfs/cdirs/metatlas/tools/metatlas2/scripts/pull_latest.sh >> ~/pull_metatlas2.log 2>&1
-```
-
-Once the shared repo is on analysts' PATH and the image is in the shifter cache, analysts only need to complete the **New analyst setup** steps above (set env vars, run `install_kernels.sh`) once per account.
+Once the production clone is on analysts' PATH and the image is in the shifter cache, analysts only need to complete the **New analyst setup** steps above (set env vars, run `install_kernels.sh`) once per account.
 
 ---

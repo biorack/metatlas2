@@ -119,7 +119,7 @@ See [standards_annotation_workflow.md](standards_annotation_workflow.md).
 
 | Module | Role |
 |---|---|
-| `ingest/` | Raw file conversion (`run_file_conversion`, host-side), mzML → h5 writer (`h5_writer`), LIMS file sync (`run_lims_file_sync`); see [raw_data_ingest.md](raw_data_ingest.md) |
+| `ingest/` | Raw file conversion (`run_file_conversion`, host-side), mzML → h5 writer (`h5_writer`), LIMS file sync (`run_lims_file_sync`), ingest health check (`health`, host-side); see [raw_data_ingest.md](raw_data_ingest.md) |
 | `untargeted/` (entry point `untargeted/run_untargeted_pipeline.py`) | Automated untargeted pipeline (LIMS → MZmine → GNPS2 FBMN → zip/Drive); see [untargeted_workflow.md](untargeted_workflow.md) for the module map |
 | `progress/` (entry point `progress/run_progress.py`) | Progress events recorded by every workflow (`events.record` / `events.step`), folded into `state.json` and synced to the "Metabolomics_Tracking" sheet (`sheet.py`); see [progress_tracking.md](progress_tracking.md) |
 
@@ -315,7 +315,7 @@ Four distinct layers interact every time the entrypoint script is called.
 | Layer | What lives here | Role |
 |---|---|---|
 | **GitHub** (`biorack/metatlas2`) | Source code, `Dockerfile`, CI workflow (`.github/workflows/docker.yml`) | Every push to `main` triggers a CI action, which builds and pushes a new container image to GHCR |
-| **GHCR** (`ghcr.io/biorack/metatlas2`) | Frozen container images (e.g., `:latest`, `:sha-fb90592`) | The versioned Python runtime; pulled to the login node by a cronjob (every 5 min) or manually |
+| **GHCR** (`ghcr.io/biorack/metatlas2`) | Frozen container images (e.g., `:latest`, `:sha-fb90592`) | The versioned Python runtime; pulled to NERSC by msdata's `update_prod` job after each merge to `main`, or manually |
 | **NERSC host filesystem** | `~/metatlas2/scripts/metatlas2.sh` (bash wrapper), `~/.jupyter/kernels/` (kernel specs), `$METATLAS_DATA_DIR/` (raw data + databases on shared CFS), project outputs under `$METATLAS_DATA_DIR/projects/targeted_outputs/<owner>/<user>/<project>/` | Input data, user config, project outputs, and the thin shell scripts that glue everything together; **no Python runs here** |
 | **Container** (Shifter process) | `/app/metatlas2/` (Python package + all deps, frozen at build time) | All Python execution; NERSC GPFS filesystems are auto-mounted at identical absolute paths — no path translation |
 
@@ -346,7 +346,11 @@ metatlas2/
 └── scripts/
     ├── metatlas2.sh                  # Host wrapper script: Shifter/Docker/Apptainer (all subcommands; --image, --dev, --sandbox)
     ├── install_kernels.sh            # Registers metatlas2/metatlas2-dev/metatlas2-{tag} kernels
-    └── pull_latest.sh                # Cronjob helper: shifterimg pull latest
+    ├── pull_latest.sh                # Manual helper: shifterimg pull latest
+    ├── deploy/                       # msdata.scrontab, dtn04/metabo-dtn crontabs, update_prod.sh
+    ├── ingest/                       # Transfer, S3 archive, reports, logrotate, health check wrapper
+    ├── maintenance/                  # Legacy meta_atlas MySQL backup
+    └── untargeted/                   # Untargeted email reports
 ```
 
 ---
@@ -364,11 +368,7 @@ Images are hosted at `ghcr.io/biorack/metatlas2`.  Every push to `main` builds a
 
 ### Keeping the Local Cache Current
 
-A cronjob pulls the latest image automatically in the background every 5 minutes to ensure the version on NERSC is up-to-date with the newest version in the container repository:
-
-```bash
-*/5 * * * * ~/metatlas2/scripts/pull_latest.sh >> ~/pull_metatlas2.log 2>&1
-```
+msdata's `update_prod` scron job (`scripts/deploy/update_prod.sh`, every 10 minutes) pulls a new image only after a merge to `main`: it waits until CI has built `sha-<commit>`, pulls it and `latest`, then fast-forwards the production clone (`/global/common/software/m2650/metatlas2`), so scripts and image stay in step. See [raw_data_ingest.md](raw_data_ingest.md#production-deployment). To refresh the cache by hand, run `scripts/pull_latest.sh`.
 
 ---
 
@@ -424,7 +424,7 @@ Generated curation notebooks embed the kernel name in their `kernelspec` metadat
 > | Layer | Source | How to update |
 > |---|---|---|
 > | **Python source code** (`metatlas2/`, scripts) | Your local repo on disk | Edit and save — changes are live on the next kernel restart |
-> | **Runtime environment** (Python interpreter, installed packages, system libraries) | The Docker image (`/app/.venv/`, `/usr/lib/`) | Requires a full 3-step sequence: push to `main` (triggers CI image build) → `pull_latest.sh` → `install_kernels.sh` |
+> | **Runtime environment** (Python interpreter, installed packages, system libraries) | The Docker image (`/app/.venv/`, `/usr/lib/`) | Requires a full 3-step sequence: push to `main` (triggers CI image build) → image pulled by `update_prod` (or `pull_latest.sh`) → `install_kernels.sh` |
 >
 > In other words: edits to `.py` files are immediately reflected, but changes to `pyproject.toml` dependencies, `Dockerfile` system packages, or any other environment-level change are **not** visible until a new image has been built, pulled, and the kernel spec refreshed.
 
@@ -435,7 +435,7 @@ Generated curation notebooks embed the kernel name in their `kernelspec` metadat
 To test local changes without waiting for CI to build and push an image:
 
 1. **Interactive / notebook**: Switch to the `metatlas2-dev` kernel.  The shared repo (`/global/cfs/cdirs/metatlas/tools/metatlas2`, hardcoded in `install_kernels.sh`) is prepended to `PYTHONPATH` inside the container, ahead of the installed copy in `/app`, so edits there take effect on the next kernel restart.  
-   **Important:** only Python source code changes are picked up this way.  If you change `pyproject.toml` (add/upgrade a package) or the `Dockerfile` (add a system library), those changes live in the container image — you must push to `main`, wait for CI to build and push the new image, then run `pull_latest.sh` and `install_kernels.sh` before the dev kernel reflects them.
+   **Important:** only Python source code changes are picked up this way.  If you change `pyproject.toml` (add/upgrade a package) or the `Dockerfile` (add a system library), those changes live in the container image — you must push to `main`, wait for CI to build and push the new image, then wait for `update_prod` to pull it (or run `pull_latest.sh`) and run `install_kernels.sh` before the dev kernel reflects them.
 2. **CLI subcommands** (`run`, `add-compounds`, `add-atlases`, `untargeted`, …): Add `--dev` to the wrapper script — the repository that `metatlas2.sh` lives in is prepended to `PYTHONPATH` inside the container (Docker also bind-mounts it read-only), ahead of the installed copy.  The same caveat applies: environment-level changes require a new image.
 3. **SLURM batch**: Dev mode is not currently supported for SLURM batch jobs.
 4. **Sandbox (off NERSC, Docker)**: On a feature branch, run `metatlas2.sh --sandbox` to build a fresh database and run the whole workflow on the sandbox dataset, with your clone mounted live. See [sandbox_development.md](sandbox_development.md).
