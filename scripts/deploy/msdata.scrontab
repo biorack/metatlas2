@@ -8,7 +8,7 @@
 # All code runs from the production clone /global/common/software/m2650/metatlas2, which
 # update_prod keeps on origin/main together with the metatlas2 image (never from a
 # development checkout). The cron QOS allows at most 2 CPUs (4 GB) and 24 h per job.
-# Times are Pacific (the Slurm controller's).
+# Times are UTC (scron's clock): Pacific + 8 h in winter, + 7 h in summer.
 
 ######## DEPLOYMENT AND MONITORING ########
 # Fast-forward the clone to origin/main once CI has built that commit's image.
