@@ -13,7 +13,7 @@ How an instrument `.raw` file becomes data that the pipelines use, and the sched
 
 ## Scheduled jobs
 
-msdata's Perlmutter jobs are defined in [`scripts/deploy/msdata.scrontab`](../scripts/deploy/msdata.scrontab) and run from the production clone ([Production deployment](#production-deployment)). The cron QOS allows at most 2 CPUs (4 GB) and 24 h per job.
+msdata's Perlmutter jobs are defined in [`scripts/deploy/msdata.scrontab`](../scripts/deploy/msdata.scrontab) and run from the production clone ([Production deployment](#production-deployment)). The cron QOS allows at most 2 CPUs (4 GB) and 24 h per job. Times are UTC, which is Pacific + 8 h in winter (Sat 20:00 is Sat 12:00 PST).
 
 | Job | When | What | Log (under `/global/cfs/cdirs/m2650/`) |
 |---|---|---|---|
@@ -82,6 +82,7 @@ After a deploy, check production with `scripts/deploy/check_prod.sh`; [productio
   | untargeted pipeline | `Successfully completed run_untargeted_pipeline.py` in `untargeted_logs/untargeted_pipeline.log` | 5 h |
   | progress sync | modification time of `untargeted_logs/progress_sync_scron.out` | 1 h |
 
+- the newest run of the LIMS file sync or the untargeted pipeline logged an `ERROR` line (both log `Successfully completed` even after a failed step, e.g. while LabKey is down); this clears when a run is clean;
 - a scron `-o` log or the rsync daemon log has a new line with `Permission denied`, `DUE TO TIME LIMIT`, `oom_kill`, `command not found` or `Disk quota exceeded` (the logs are listed in `default_scron_logs` in `metatlas2/ingest/health.py`);
 - `deploy_logs/update_prod.log` has a new `ERROR:` line (any failed deploy step), or `update_prod` has waited more than 2 h for a commit's CI image (`--deploy_wait_hours`), which usually means the image build failed;
 - `scrontab -l` shows a `#DISABLED` entry.
