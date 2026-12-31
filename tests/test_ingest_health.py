@@ -138,6 +138,63 @@ def test_default_checks_cover_scheduled_jobs():
     assert "/m/untargeted_logs/lims_update_scron.log" in logs
     assert "/m/rsyncd/logs/rsyncd.dtn04.nersc.gov.log" in logs
     assert health.default_extra_patterns("/m") == {"/m/deploy_logs/update_prod.log": {"ERROR:": "deploy failed"}}
+    by_name = {c.name: c for c in checks}
+    for name in ("lims_file_sync (nightly)", "untargeted_pipeline"):
+        assert by_name[name].run_start and by_name[name].run_failure == health.LOG_ERROR
+
+
+# ---------------------------------------------------------------------------
+# A failed last run (jobs that log "Successfully completed" after catching errors)
+# ---------------------------------------------------------------------------
+
+
+def _pipeline_run(path: Path, start: float, failed: bool) -> None:
+    _log(path, (start, "Successfully started run_untargeted_pipeline.py"))
+    if failed:
+        with open(path, "a") as fh:
+            fh.write(f"{_stamp(start)} | metatlas2.untargeted.pipeline | ERROR | ERROR: step Sync failed; continuing\n"
+                     "Traceback (most recent call last):\n"
+                     '  File "/app/metatlas2/shared_tools/lims.py", line 123, in get_table\n'
+                     "labkey.exceptions.ServerContextError: 502: Server Error\n")
+    _log(path, (start + 1, "Successfully completed run_untargeted_pipeline.py"))
+
+
+def _pipeline_check(path: Path) -> health.FreshnessCheck:
+    return health.FreshnessCheck("untargeted_pipeline", str(path), 5,
+                                 "Successfully completed run_untargeted_pipeline.py",
+                                 run_start="Successfully started run_untargeted_pipeline.py",
+                                 run_failure=health.LOG_ERROR)
+
+
+def test_last_run_failures_reads_only_the_newest_run(tmp_path):
+    log = tmp_path / "untargeted_pipeline.log"
+    _pipeline_run(log, NOW - 4 * 3600, failed=True)
+    _pipeline_run(log, NOW - 2 * 3600, failed=False)
+    assert health.last_run_failures(str(log), "Successfully started", health.LOG_ERROR) == (NOW - 2 * 3600, [], [])
+    _pipeline_run(log, NOW - 60, failed=True)
+    started, failures, exceptions = health.last_run_failures(str(log), "Successfully started", health.LOG_ERROR)
+    assert started == NOW - 60
+    assert len(failures) == 1 and "step Sync failed" in failures[0]
+    assert exceptions == ["labkey.exceptions.ServerContextError: 502: Server Error"]
+    assert health.last_run_failures(str(tmp_path / "missing.log"), "x", "y") is None
+
+
+def test_failed_last_run_alerts_until_a_clean_run(tmp_path):
+    _, scron, recipients = _setup(tmp_path)
+    log = tmp_path / "untargeted_logs" / "untargeted_pipeline.log"
+    _pipeline_run(log, NOW - 600, failed=True)
+    checks = [_pipeline_check(log)]
+    mailer = Mailer()
+    _run(tmp_path, checks, scron, recipients, mailer)
+    assert len(mailer.sent) == 1
+    body = mailer.sent[0][1]
+    assert "untargeted_pipeline: the last run" in body and "502: Server Error" in body
+    _pipeline_run(log, NOW + 7200 - 600, failed=True)  # still failing: no new email within repeat_hours
+    _run(tmp_path, checks, scron, recipients, mailer, now=NOW + 7200)
+    assert len(mailer.sent) == 1
+    _pipeline_run(log, NOW + 14400 - 600, failed=False)
+    _run(tmp_path, checks, scron, recipients, mailer, now=NOW + 14400)
+    assert len(mailer.sent) == 2 and "healthy again" in mailer.sent[1][0]
 
 
 # ---------------------------------------------------------------------------
