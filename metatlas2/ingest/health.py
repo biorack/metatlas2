@@ -4,7 +4,7 @@ Runs hourly from msdata's scrontab (``scripts/ingest/check_ingest_health.sh``) o
 the host with ``/usr/bin/python3.11``, like the converter, so only the standard
 library may be imported here.
 
-Three kinds of problems are reported:
+Four kinds of problems are reported:
 
 * **Stale jobs.** Each scheduled job writes a known line to its run log every
   time it runs (e.g. the converters' ``Successfully started file conversion``).
@@ -13,6 +13,10 @@ Three kinds of problems are reported:
   scrontab entry all look like this. The transfer from metabo-dtn is checked
   the same way, from the dtn04 rsync daemon's log: the newest *successful*
   session for each subdir.
+* **A failed last run.** The LIMS file sync and the untargeted pipeline catch
+  their errors and still log ``Successfully completed``, so for them the newest
+  run (from its ``Successfully started`` line on) must also have no ``ERROR``
+  line. The problem lasts until a run is clean.
 * **New failure lines** in the scron ``-o`` logs and the rsync daemon log since
   the previous check: ``Permission denied``, ``DUE TO TIME LIMIT``,
   ``oom_kill``, ``command not found`` and ``Disk quota exceeded``, plus
@@ -42,7 +46,7 @@ import time
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Callable, TypeVar
 
 M2650 = "/global/cfs/cdirs/m2650"
 DEFAULT_STATE_DIR = f"{M2650}/ingest_health"
@@ -61,6 +65,12 @@ _TIMESTAMP = re.compile(r"^(\d{4})[-/](\d{2})[-/](\d{2}) (\d{2}:\d{2}:\d{2})")
 #: A line of the rsync daemon log: ``2026/12/22 10:40:02 [2858539] rsync to jgi/ from ...``.
 _RSYNCD_LINE = re.compile(r"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} \[(\d+)\] (.*)$")
 _DEPLOY_WAITING = re.compile(r"Image \S+:sha-([0-9a-f]+) is not available yet")
+#: The last line of a Python traceback, e.g. ``labkey.exceptions.ServerContextError: 502: Server Error``.
+_EXCEPTION_LINE = re.compile(r"^[A-Za-z_][\w.]*(?:Error|Exception): ")
+#: metatlas2's log level column for errors.
+LOG_ERROR = " | ERROR | "
+
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -69,6 +79,8 @@ class FreshnessCheck:
 
     With *rsync_module*, *path* is the rsync daemon log and the job is the
     transfer into that module: it must have completed a session.
+    With *run_start* and *run_failure*, the newest run (the lines from the newest
+    *run_start* line on) must also contain no *run_failure* line.
     """
 
     name: str
@@ -76,6 +88,8 @@ class FreshnessCheck:
     max_age_hours: float
     marker: str | None = None
     rsync_module: str | None = None
+    run_start: str | None = None
+    run_failure: str | None = None
 
 
 def default_freshness_checks(m2650: str = M2650) -> list[FreshnessCheck]:
@@ -91,10 +105,13 @@ def default_freshness_checks(m2650: str = M2650) -> list[FreshnessCheck]:
         # Every */5 converter run logs "started", even one that finds the lock held.
         FreshnessCheck("jgi_converter", f"{conv}/jgi.log", 1, "Successfully started file conversion"),
         FreshnessCheck("egsb_converter", f"{conv}/egsb.log", 1, "Successfully started file conversion"),
+        # Both log "Successfully completed" even after a failed step, so a run must also be error-free.
         FreshnessCheck("lims_file_sync (nightly)", f"{unt}/lims_update.log", 26,
-                       "Successfully completed LIMS file sync"),
+                       "Successfully completed LIMS file sync",
+                       run_start="Successfully started LIMS file sync", run_failure=LOG_ERROR),
         FreshnessCheck("untargeted_pipeline", f"{unt}/untargeted_pipeline.log", 5,
-                       "Successfully completed run_untargeted_pipeline.py"),
+                       "Successfully completed run_untargeted_pipeline.py",
+                       run_start="Successfully started run_untargeted_pipeline.py", run_failure=LOG_ERROR),
         # The progress sync prints one line per run (every 15 min) to its scron log.
         FreshnessCheck("progress_sync", f"{unt}/progress_sync_scron.out", 1),
     ]
@@ -151,8 +168,8 @@ def line_time(line: str) -> float | None:
     return datetime.strptime("{}-{}-{} {}".format(*m.groups()), "%Y-%m-%d %H:%M:%S").timestamp()
 
 
-def _search_log(path: str, find: Callable[[list[str]], float | None],
-                tail_bytes: int = 4 * 1024 * 1024) -> float | None:
+def _search_log(path: str, find: Callable[[list[str]], T | None],
+                tail_bytes: int = 4 * 1024 * 1024) -> T | None:
     """Apply *find* to the end of *path*, then all of it, then ``path.1`` (after rotation)."""
     for candidate in (path, f"{path}.1"):
         try:
@@ -208,6 +225,43 @@ def last_rsync_transfer_time(path: str, module: str, tail_bytes: int = 4 * 1024 
         return None
 
     return _search_log(path, find, tail_bytes)
+
+
+def last_run_failures(path: str, run_start: str, run_failure: str,
+                      tail_bytes: int = 4 * 1024 * 1024) -> tuple[float, list[str], list[str]] | None:
+    """The newest run in *path*: its start time, its *run_failure* lines and its exception lines.
+
+    The run is everything from the newest timestamped *run_start* line to the end of the log.
+    """
+    def find(lines: list[str]) -> tuple[float, list[str], list[str]] | None:
+        for i in range(len(lines) - 1, -1, -1):
+            if run_start in lines[i]:
+                started = line_time(lines[i])
+                if started is None:
+                    continue
+                run = lines[i + 1:]
+                return (started, [ln.strip() for ln in run if run_failure in ln],
+                        [ln.strip() for ln in run if _EXCEPTION_LINE.match(ln)])
+        return None
+
+    return _search_log(path, find, tail_bytes)
+
+
+def check_last_run(checks: list[FreshnessCheck], max_examples: int = 2) -> dict[str, str]:
+    """``{problem key: message}`` for jobs whose newest run logged a failure line."""
+    problems: dict[str, str] = {}
+    for check in checks:
+        if not (check.run_start and check.run_failure):
+            continue
+        found = last_run_failures(check.path, check.run_start, check.run_failure)
+        if found is None or not found[1]:
+            continue
+        started, failures, exceptions = found
+        examples = "\n      ".join(ln[:300] for ln in [*failures[:max_examples], *exceptions[-1:]])
+        problems[f"failed:{check.name}"] = (
+            f"{check.name}: the last run ({datetime.fromtimestamp(started):%Y-%m-%d %H:%M}) logged "
+            f"{len(failures)} error line(s). Log: {check.path}\n      {examples}")
+    return problems
 
 
 def check_deploy_waiting(path: str, now: float, max_hours: float) -> dict[str, str]:
@@ -417,6 +471,7 @@ def run_health_check(
     offsets = dict(state.get("offsets", {}))
     problems = {
         **check_freshness(freshness, now),
+        **check_last_run(freshness),
         **scan_new_errors(scron_logs, offsets, extra_patterns=extra_patterns),
         **(check_deploy_waiting(deploy_log, now, deploy_wait_hours) if deploy_log else {}),
         **disabled_check(),
